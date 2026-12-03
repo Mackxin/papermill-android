@@ -1597,6 +1597,7 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
         // 三个一键动作：不想自己算配比就点「智能配比」，凑一页刚刚好
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MiniAction("智能配比", enabled = !state.busy) { state.smartCompose() }
+            MiniAction("恢复推荐", enabled = !state.busy) { state.resetCounts() }
             MiniAction("换一套", enabled = !state.busy) { state.shufflePreviewSeed() }
             MiniAction(
                 "清空",
@@ -1609,6 +1610,14 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
         if (state.selectedTypes.isEmpty()) {
             Text(
                 "还没选题型。点「智能配比」自动凑一页，或者在下面搜索、逐个加入。",
+                fontSize = PaperDimens.CaptionSp,
+                color = PaperColors.OnSurfaceVariant,
+                lineHeight = 17.sp,
+            )
+        }
+        if (state.countsLocked) {
+            Text(
+                "配比已按你手调的数字锁定：换倾向 / 卷型 / 学生不会冲掉它，想换回推荐点「恢复推荐」。",
                 fontSize = PaperDimens.CaptionSp,
                 color = PaperColors.OnSurfaceVariant,
                 lineHeight = 17.sp,
@@ -2029,6 +2038,12 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
                     ChoiceChip(label, state.difficulty == v) { state.difficulty = v }
                 }
             }
+            Text(
+                "真题优先抽这一档，不够才补相邻档；标准档各档混着出。口算这类按年级算数的题不受影响。",
+                fontSize = PaperDimens.TinySp,
+                color = PaperColors.OnSurfaceVariant,
+                lineHeight = 15.sp,
+            )
             Divider()
             SettingRow("客观题栏数") {
                 listOf(2, 3, 4).forEach { c ->

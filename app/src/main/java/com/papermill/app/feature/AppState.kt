@@ -213,6 +213,11 @@ class AppState(private val rawContext: Context) {
     var subject by mutableStateOf(Subject.MATH)
     var subjects by mutableStateOf(listOf(Subject.MATH))
     var counts by mutableStateOf<Map<QuestionType, Int>>(emptyMap())
+    /**
+     * 配比是否被用户手调锁定（v0.30.0）。true = 点倾向 / 卷型 / 换学生时不再整份重算，
+     * 只剔掉新年级已经没有的题型。空配比或显式「恢复推荐配比」才解锁。
+     */
+    var countsLocked by mutableStateOf(false)
 
     var difficulty by mutableStateOf(2)
     /** 题型倾向：决定这份卷以哪类题为主 */
@@ -772,6 +777,7 @@ class AppState(private val rawContext: Context) {
                     exam = exam,
                     examFamilies = examFamilies.joinToString(",") { it.name },
                     examPer = examPer,
+                    countsText = if (countsLocked) counts.entries.joinToString(",") { "${it.key.name}=${it.value}" } else "",
                     layoutVersion = LAYOUT_VERSION,
                     activeStudentId = activeStudentId,
                     term = term,
@@ -804,6 +810,19 @@ class AppState(private val rawContext: Context) {
         examPer = s.examPer.coerceIn(1, 30)
         activeStudentId = s.activeStudentId
         term = s.term.coerceIn(0, 2)
+        // v0.30.0：冷启动恢复手调配比；只认当前年级真能出的题型
+        if (s.countsText.isNotBlank()) {
+            val ok = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts.keys
+            val restored = LinkedHashMap<QuestionType, Int>()
+            s.countsText.split(',').forEach { part ->
+                val kv = part.split('=')
+                if (kv.size != 2) return@forEach
+                val t = runCatching { QuestionType.valueOf(kv[0].trim()) }.getOrNull() ?: return@forEach
+                val n = kv[1].trim().toIntOrNull() ?: return@forEach
+                if (t in ok && n in 1..100) restored[t] = n
+            }
+            if (restored.isNotEmpty()) { counts = restored; countsLocked = true }
+        }
 
         // v0.18.1 一次性迁移：老版本行距默认 NORMAL，用户反馈「行与行之间太宽」。
         // 只改默认值不够 —— 磁盘上存的还是 NORMAL，升级后读回来照样宽。
@@ -845,7 +864,7 @@ class AppState(private val rawContext: Context) {
         titleOverride = null
         clearUnitFilter()
         if (changed || counts.isEmpty()) {
-            counts = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+            recomputeCounts()
         }
         saveSettings()
         if (totalQuestions <= 0) {
@@ -869,7 +888,7 @@ class AppState(private val rawContext: Context) {
             activeStudentId = s.id
             applyProfile(s)
             normalizeKind()
-            if (recollect) counts = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+            if (recollect) recomputeCounts()
         }
         saveSettings()
     }
@@ -1187,7 +1206,7 @@ class AppState(private val rawContext: Context) {
         // 否则会渲染一个既不在 pager 里、又不是子页面的空白界面
         if (screen in ALL_TAB_SCREENS && !isTabScreen(screen)) screen = Screen.HOME
         val t5 = android.os.SystemClock.elapsedRealtime()
-        counts = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+        recomputeCounts()
         val t6 = android.os.SystemClock.elapsedRealtime()
         refreshLists()
         val t7 = android.os.SystemClock.elapsedRealtime()
@@ -1313,7 +1332,7 @@ class AppState(private val rawContext: Context) {
         subject = kept.first()
         normalizeTilt()
         normalizeKind()
-        counts = PaperComposer.defaultSpec(g, kept, tilt, kind).counts
+        recomputeCounts()
         titleOverride = null
         previewSeed = System.currentTimeMillis()
     }
@@ -1349,7 +1368,7 @@ class AppState(private val rawContext: Context) {
         subject = list.first()
         normalizeTilt()
         normalizeKind()
-        counts = PaperComposer.defaultSpec(grade, list, tilt, kind).counts
+        recomputeCounts()
         titleOverride = null
         previewSeed = System.currentTimeMillis()
     }
@@ -1373,7 +1392,7 @@ class AppState(private val rawContext: Context) {
             subjects = listOf(forced)
             subject = forced
         }
-        counts = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+        recomputeCounts()
         titleOverride = null
         previewSeed = System.currentTimeMillis()
     }
@@ -1391,22 +1410,50 @@ class AppState(private val rawContext: Context) {
         previewSeed = System.currentTimeMillis()
     }
 
+    /**
+     * 重算配比（v0.30.0）：用户手调锁定后，点倾向 / 卷型 / 换学生 / 换学期
+     * 不再整份重排，只剔掉新条件下已经出不了题的题型。
+     */
+    private fun recomputeCounts(force: Boolean = false) {
+        if (!force && countsLocked && counts.isNotEmpty()) {
+            val ok = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts.keys
+            val kept = LinkedHashMap<QuestionType, Int>()
+            counts.forEach { (t, n) -> if (t in ok && n > 0) kept[t] = n }
+            counts = kept
+        } else {
+            counts = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+        }
+    }
+
+    /** 显式恢复成当前年级 / 科目的推荐配比（解锁） */
+    fun resetCounts() {
+        countsLocked = false
+        recomputeCounts(force = true)
+        titleOverride = null
+        previewSeed = System.currentTimeMillis()
+        saveSettings()
+        toast = "已恢复推荐配比"
+    }
+
     fun setCount(type: QuestionType, delta: Int) {
         val map = LinkedHashMap(counts)
         val next = ((map[type] ?: 0) + delta).coerceIn(0, 100)
         if (next == 0) map.remove(type) else map[type] = next
         counts = map
+        countsLocked = true
     }
 
     /** v0.6.0 组合面板：单独移除一种题型 */
     fun removeType(type: QuestionType) {
         if (counts[type] == null) return
         counts = LinkedHashMap(counts).apply { remove(type) }
+        countsLocked = true
         previewSeed = System.currentTimeMillis()
     }
 
     fun clearTypes() {
         counts = emptyMap()
+        countsLocked = true
         titleOverride = null
         previewSeed = System.currentTimeMillis()
         toast = "已清空题型，重新挑几样吧"
@@ -1440,6 +1487,7 @@ class AppState(private val rawContext: Context) {
                 }
             }
         counts = map
+        countsLocked = true
         titleOverride = null
         previewSeed = System.currentTimeMillis()
         toast = "已按 ${map.size} 种题型智能配比，共 ${map.values.sum()} 题"

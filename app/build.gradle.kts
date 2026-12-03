@@ -13,8 +13,8 @@ android {
         applicationId = "com.papermill.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 46
-        versionName = "0.29.4"
+        versionCode = 47
+        versionName = "0.30.0"
         vectorDrawables.useSupportLibrary = true
     }
 

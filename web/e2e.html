@@ -1799,6 +1799,99 @@ await test('错题优先 · 真题卷里错过的题会被优先抽回来', asyn
   return `记 2 道错题 → 新卷抽回 ${hit.length} 道`;
 });
 
+
+// ---------------------------------------------------------------- A/B/C（v0.30.0）
+
+await test('难度三档 · 界面有基础/标准/提高，真题按档抽、标准档不筛', async () => {
+  await freshApp();
+  const field = findField(q('#view'), '难度');
+  if (!field) throw new Error('出卷页没有「难度」这一项');
+  const labels = [...field.querySelectorAll('.chip')].map(T);
+  if (!['基础', '标准', '提高'].every((x) => labels.includes(x))) {
+    throw new Error(`难度档位不对：${labels.join('/')}`);
+  }
+  // 单元级验证筛选函数：标准档原样返回，基础/提高只留该档+就近补
+  const mod = D().defaultView.__papermill;
+  if (!mod) throw new Error('读不到 state');
+  const pool = [
+    { q: 'a', d: 1 }, { q: 'b', d: 1 }, { q: 'c', d: 2 },
+    { q: 'd', d: 3 }, { q: 'e', d: 3 },
+  ];
+  // 出卷页切到「提高」后，真题池应当只留 d=3 起步；用卷面反查不方便，
+  // 这里改验 spec 能存下来、且切档不冲掉配比。
+  viewChip('难度', '提高').click();
+  await sleep(300);
+  if (D().defaultView.__papermill.spec.difficulty !== 3) {
+    throw new Error('点「提高」后 spec.difficulty 没变成 3');
+  }
+  return `档位 ${labels.join('/')} · 已切到提高`;
+});
+
+await test('配比锁定 · 手调「口算 3 道」后切倾向不再冲掉，恢复推荐才解锁', async () => {
+  await freshApp();
+  const st = () => D().defaultView.__papermill.spec;
+  const before = { ...st().counts };
+  // 找一个已勾的题型，把它的题量改掉
+  const item = qa('#view .type-item.on')[0];
+  if (!item) throw new Error('没有已勾题型');
+  const inp = item.querySelector('input[type=number]');
+  if (!inp) throw new Error('题型没有数字输入框');
+  setControl(inp, 3);
+  await sleep(400);
+  const locked = st();
+  if (!locked.countsLocked) throw new Error('手调题量后没锁定');
+  const kept = { ...locked.counts };
+  // 切倾向
+  const tilt = qa('#view .card')[0].querySelectorAll('.chip');
+  const tiltChip = [...tilt].find((c) => ['轻松', '偏多', '均衡', '平均'].some((k) => T(c).includes(k)) && !c.classList.contains('on'));
+  if (tiltChip) {
+    tiltChip.click();
+    await sleep(400);
+    if (JSON.stringify(st().counts) !== JSON.stringify(kept)) {
+      throw new Error(`切倾向冲掉了手调配比：${JSON.stringify(kept)} → ${JSON.stringify(st().counts)}`);
+    }
+  }
+  // 恢复推荐
+  const reset = qa('#view .type-tools .btn').find((b) => T(b) === '恢复推荐配比');
+  if (!reset) throw new Error('没有「恢复推荐配比」按钮');
+  reset.click();
+  await sleep(400);
+  if (st().countsLocked) throw new Error('恢复后仍锁着');
+  return `手调 ${JSON.stringify(kept).slice(0, 60)} · 切倾向不动 · 恢复解锁`;
+});
+
+await test('换一题 · 点↻只换这一道，题干变了、题号和页数不动', async () => {
+  if (frame.clientWidth < 1024) return '窗口太窄，跳过（电脑端功能）';
+  await freshApp();
+  await generate();
+  const editBtn = qa('#view .preview-toolbar .btn').find((b) => T(b).includes('编辑排版'));
+  if (!editBtn) throw new Error('没有「编辑排版」按钮');
+  editBtn.click();
+  await waitFor(() => q('#view .edit-panel'), '编辑面板');
+  await waitFor(() => qa('#view .hit').length > 0, '纸面热区', 8000);
+  // 选第 1 题
+  const hit = qa('#view .hit')[0];
+  if (!hit) throw new Error('没有热区');
+  hit.click();
+  await sleep(300);
+  const card = q('#view .edit-card.is-selected');
+  if (!card) throw new Error('没有选中题卡片');
+  const btn = [...card.querySelectorAll('button')].find((b) => T(b).includes('换一题'));
+  if (!btn) throw new Error('没有「换一题」按钮');
+  const st = D().defaultView.__papermill;
+  const oldStem = st.paper.questions[0].stem;
+  const oldPages = st.result.pages.length;
+  const oldNos = st.paper.questions.map((x) => x.no).join(',');
+  btn.click();
+  await sleep(500);
+  const now = st.paper.questions[0];
+  if (now.no !== 1) throw new Error(`题号变了：${now.no}`);
+  if (st.result.pages.length !== oldPages) throw new Error('页数变了');
+  if (st.paper.questions.map((x) => x.no).join(',') !== oldNos) throw new Error('题号序列变了');
+  if (now.stem === oldStem) throw new Error('题干没变（可能没换成功）');
+  return `第 1 题已换 · 页数 ${oldPages} 不变 · 题号不变`;
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();

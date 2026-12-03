@@ -175,6 +175,20 @@ object PaperComposer {
         list.sortedBy { it.difficulty }
 
     /**
+     * 难度优先的池子收窄（v0.30.0），跟网页端 poolForDifficulty 同一套规矩。
+     * 标准档不筛：各档混搭、由易到难，保持原来的手感。
+     * 基础 / 提高：先取这一档全部；不够才按离目标的距离由近及远补，不拿完全不搭的题凑数。
+     */
+    private fun poolForDifficulty(pool: List<ExamQuestion>, target: Int, need: Int): List<ExamQuestion> {
+        if (pool.isEmpty() || target == 2) return pool
+        val exact = pool.filter { it.difficulty == target }
+        if (exact.size >= need) return exact
+        val rest = pool.filter { it.difficulty != target }
+            .sortedBy { kotlin.math.abs(it.difficulty - target) }
+        return (exact + rest).take(maxOf(need, exact.size))
+    }
+
+    /**
      * 错题优先的三级抽取（v0.28.0），跟网页端 pickWithPreference 同一套规矩：
      *  1. 同一道题（题干前 12 字相同）先占 40% 名额 —— 保证抽得回来；
      *  2. 同一大类（错题的「topic」对上题库的「sec」）再占一部分；
@@ -259,10 +273,13 @@ object PaperComposer {
                 // 严格同年级。以前试过「不够就往邻年级借」，结果三年级卷里冒出
                 // 「四年级同学去植树」—— 难度对不上年级，家长一眼就看出来。
                 // 不够就如实少给。
-                val pool = ExamBank.items.filter {
-                    it.grade == spec.grade && it.subject in examSubjects && it.type in family.types &&
-                        !isBadExam(it)
-                }
+                val pool = poolForDifficulty(
+                    ExamBank.items.filter {
+                        it.grade == spec.grade && it.subject in examSubjects && it.type in family.types &&
+                            !isBadExam(it)
+                    },
+                    spec.difficulty, per,
+                )
                 if (pool.isEmpty()) return@forEach
 
                 val picked = stagedByDifficulty(pickWithPreference(pool, per, rng, mistakeBias))

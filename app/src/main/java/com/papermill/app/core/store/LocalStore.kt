@@ -93,6 +93,11 @@ data class AppSettings(
     val activeStudentId: String = "",
     /** 学期：0 全学年 / 1 上册 / 2 下册（没选学生档案时也记住） */
     val term: Int = 1,
+    /**
+     * 用户手调过的题型配比（v0.30.0）：逗号分隔的「题型名=道数」。
+     * 空 = 没手调过，按默认配比；非空 = 冷启动/换学生时不再整份重算。
+     */
+    val countsText: String = "",
     /** 纸边留白（pt，v0.22.0）：12 / 20 / 28 / 40 */
     val margin: Float = 40f,
     /** 正文字号（pt，v0.22.0）：9 / 10 / 11 / 12 */
@@ -199,6 +204,7 @@ object LocalStore {
                 layoutVersion = o.optInt("layoutVersion", 0),
                 activeStudentId = o.optString("activeStudentId", ""),
                 term = o.optInt("term", 1).coerceIn(0, 2),
+                countsText = o.optString("countsText", ""),
                 margin = o.optDouble("margin", 40.0).toFloat().coerceIn(8f, 60f),
                 bodySize = o.optDouble("bodySize", 11.0).toFloat().coerceIn(8f, 14f),
                 points = o.optString("points", ""),
@@ -230,6 +236,7 @@ object LocalStore {
                     .put("layoutVersion", settings.layoutVersion)
                     .put("activeStudentId", settings.activeStudentId)
                     .put("term", settings.term)
+                    .put("countsText", settings.countsText)
                     .put("margin", settings.margin.toDouble())
                     .put("bodySize", settings.bodySize.toDouble())
                     .put("points", settings.points)

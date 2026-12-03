@@ -220,6 +220,27 @@ function stagedByDifficulty(list) {
 }
 
 /**
+ * 难度优先的池子收窄（v0.30.0）。
+ *
+ * 用户选「基础 / 提高」时，真题要真的按那一档抽，而不是抽完再排个序 ——
+ * 排序只决定前后的次序，池子里还是简单中等难全都有，用户看不出区别。
+ * 规则：
+ *  · 标准（2）不筛：各档混搭、由易到难，保持 v0.29 的默认手感；
+ *  · 基础 / 提高：先取该档全部；不够才按 |d - target| 由近及远补，
+ *    宁可少一道也不拿完全不搭的题凑数。
+ * 每层内部仍交 pickSpread 按来源轮转，不会被单一试卷垄断。
+ */
+function poolForDifficulty(pool, target, per) {
+  if (!pool.length || !target || target === 2) return pool;
+  const d = (q) => q.d ?? 2;
+  const exact = pool.filter((q) => d(q) === target);
+  if (exact.length >= per) return exact;
+  const rest = pool.filter((q) => d(q) !== target)
+    .sort((a, b) => Math.abs(d(a) - target) - Math.abs(d(b) - target));
+  return [...exact, ...rest].slice(0, Math.max(per, exact.length));
+}
+
+/**
  * 错题优先（v0.28.0）。
  *
  * 三级抽取，逐级放宽：
@@ -308,7 +329,10 @@ export function compose(spec, historyHashes = new Set(), pref = null) {
       // 严格同年级。以前试过「不够就往邻年级借一年」，结果三年级卷里冒出
       // 「四年级同学去植树」—— 难度对不上年级，家长一眼就看出来了。
       // 题库不够就如实少给：宁可一张卷少几道，也不能年级错配。
-      const pool = usable.filter((q) => def.types.includes(q.t) && q.g === spec.grade);
+      const pool = poolForDifficulty(
+        usable.filter((q) => def.types.includes(q.t) && q.g === spec.grade),
+        spec.difficulty ?? 2, per,
+      );
       if (!pool.length) return;
 
       const prefHashes = pref?.hashes ?? null;
@@ -321,6 +345,8 @@ export function compose(spec, historyHashes = new Set(), pref = null) {
       const picked = stagedByDifficulty(pickWithPreference(pool, per, rng, isHash, isTopic)).map((q, k) => ({
         no: nextNo + k,
         type: 'EXAM',
+        // 记住题库里的原始题型（FILL/CHOICE/…）：「换一题」要靠它找同一大类的题
+        srcType: q.t,
         // 选择题的选项直接并进题干，跟自编题库生成器的做法一致（渲染层不认独立选项字段）
         stem: q.o && q.o.length ? `${q.q}　${q.o.join('　')}` : q.q,
         answer: q.a ?? '',
@@ -581,6 +607,56 @@ export function defaultSpec(grade, subjects, tilt = 'BALANCED', kind = 'ALL', te
     Object.keys(counts).forEach((k) => { counts[k] = Math.max(4, Math.round(counts[k] / 2)); });
   }
   return specWith({ grade, subject: primary, counts, subjects: list, tilt, kind, term });
+}
+
+/**
+ * 换一题（v0.30.0）：只重出这一道题，别的题一个不动。
+ *
+ * 做法：同一个题型、同一个年级、同一批参数，换一颗种子跑一次生成器；
+ * blocked 里塞进全卷其它题的 hash + 这道题自己原来的 hash —— 这样既不会
+ * 跟别的题撞，也不会「换一题」换出同一道。
+ *
+ * 真题（EXAM）不走生成器：它来自真题库，单独从同一年级 / 科目 / 大类里换一道。
+ * 自编题（CUSTOM）没有生成器，返回 null 让调用方提示。
+ */
+export function rerollOne(q, spec, allQuestions, seed) {
+  if (!q || !spec) return null;
+  const blocked = new Set(
+    (allQuestions ?? [])
+      .filter((x) => x !== q)
+      .map((x) => stableHash(String(x.stem ?? ''))),
+  );
+  if (q.type === 'EXAM') {
+    const fam = examFamilyOf(q.srcType ?? q.type) ?? (spec.examFamilies ?? [])[0];
+    const def = EXAM_FAMILIES.find((f) => f.key === fam);
+    const subs = spec.subjects ?? [spec.subject];
+    const pool = (DATA.examBank ?? []).filter((x) => x.q && !isBadExam(x)
+      && x.g === spec.grade && subs.includes(x.s)
+      && (!def || def.types.includes(x.t)));
+    const rng = new Rng(seed >>> 0);
+    const candidates = rng.shuffle(pool).filter((x) => {
+      const full = x.o && x.o.length ? `${x.q}　${x.o.join('　')}` : x.q;
+      return !blocked.has(stableHash(full)) && full !== q.stem;
+    });
+    if (!candidates.length) return null;
+    const pick = candidates[0];
+    return {
+      stem: pick.o && pick.o.length ? `${pick.q}　${pick.o.join('　')}` : pick.q,
+      answer: pick.a ?? '', topic: pick.sec ?? '', figure: null,
+    };
+  }
+  const gen = generatorOf(q.type, spec.grade);
+  if (!gen || typeof gen.make !== 'function' && typeof gen.generate !== 'function') return null;
+  const ctx = makeContext({
+    grade: spec.grade, count: 1,
+    difficulty: q.difficulty ?? spec.difficulty ?? 2,
+    rng: new Rng(seed >>> 0), blocked,
+    subjects: spec.subjects ?? [spec.subject],
+    topicIds: spec.topicIds ?? [], term: spec.term ?? 0,
+  });
+  const list = runGenerator(gen, ctx);
+  if (!list.length) return null;
+  return list[0];
 }
 
 // ------------------------------------------------------------------ 自编题

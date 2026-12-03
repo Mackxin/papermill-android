@@ -21,7 +21,7 @@ import {
 } from './core/models.js';
 import {
   compose, defaultSpec, templatesFor, customValidCount, buildCustomSheet,
-  CUSTOM_MODES, newCustomSheet, tiltFits, sectionTitle, titleFor, autoTitleFor,
+  CUSTOM_MODES, newCustomSheet, tiltFits, sectionTitle, titleFor, autoTitleFor, rerollOne,
 } from './core/composer.js';
 import { availableTypes, generatorOf, runGenerator, generatorCount } from './core/registry.js';
 import { applyRefWords, wordBankSize } from './gen/language.js';
@@ -156,11 +156,26 @@ function primarySubjects() {
   return effectiveSubjects(state.spec);
 }
 
-/** 年级/科目/学期/卷型变了才重算题量 —— 不要把用户手动调的题量冲掉 */
+/**
+ * 年级/科目/学期/卷型变了才重算题量 —— 不要把用户手动调的题量冲掉。
+ *
+ * v0.30.0：加了「配比锁定」。用户一旦手动改过某个题型几道，
+ * spec.countsLocked 置 true，之后点倾向 / 卷型 / 学期只改标题，不再整份重排配比 ——
+ * 这是用户点名要的自由：他说「选择 10 + 填空 5 + 判断 5」，就不该被一次点击洗掉。
+ * 但年级 / 科目变了，原题型可能已经不存在，那几个要剔掉（否则纸上少一整道大题）。
+ * 想回到推荐配比：题型与题量卡片里的「恢复推荐配比」按钮。
+ */
 function recomputeCounts() {
   const spec = state.spec;
   const auto = defaultSpec(spec.grade, primarySubjects(), spec.tilt, spec.kind, spec.term);
-  spec.counts = auto.counts;
+  if (spec.countsLocked && Object.keys(spec.counts ?? {}).length) {
+    const ok = new Set(availableTypes(spec.grade, primarySubjects()));
+    const kept = {};
+    Object.entries(spec.counts).forEach(([k, v]) => { if (ok.has(k) && v > 0) kept[k] = v; });
+    spec.counts = kept;
+  } else {
+    spec.counts = auto.counts;
+  }
   if (!spec.title || /^(学前|小学|初中) · /.test(spec.title)) spec.title = auto.title;
   spec.subtitle = auto.subtitle;
 }
@@ -192,6 +207,9 @@ function ensureSpec() {
   if (state.spec.exam === undefined) state.spec.exam = false;
   if (!Array.isArray(state.spec.examFamilies)) state.spec.examFamilies = [...DEFAULT_EXAM_FAMILIES];
   if (!state.spec.examPer) state.spec.examPer = 5;
+  // 难度是 v0.30.0 暴露到界面的（字段早就在 spec 里，只是没有入口），老存档补 2
+  if (!state.spec.difficulty) state.spec.difficulty = 2;
+  if (state.spec.countsLocked === undefined) state.spec.countsLocked = false;
   // 老存档（v2 之前）存的是 purpose: DAILY / UNIT / REVIEW，kindOf 里做了映射，
   // 这里顺手把字段换成 kind，免得下次再读还走兼容分支
   if (!state.spec.kind) {
@@ -615,6 +633,17 @@ function paramCard() {
     h('p', { class: 'hint', text: kindOf(spec.kind).hint + (
       kindOf(spec.kind).only ? `（已按${SUBJECT_LABEL[kindOf(spec.kind).only]}出题）` : ''
     ) }),
+    h('div', { class: 'field' }, [h('span', { text: '难度' }), chips(
+      [{ value: 1, label: '基础' }, { value: 2, label: '标准' }, { value: 3, label: '提高' }],
+      spec.difficulty,
+      (v) => {
+        spec.difficulty = Number(v);
+        save();
+        render();
+        toast(v === 2 ? '标准：各档混着出，由易到难' : `已选${v === 1 ? '基础' : '提高'}：真题优先抽这一档，生成题按年级算`);
+      },
+    )]),
+    h('p', { class: 'hint', text: '难度只影响带难度标注的题（真题、科学、课标单元）；口算这类按年级算数的题不受影响。选「基础/提高」时该档不够会补相邻档，不会凑数。' }),
     h('div', { class: 'field' }, [h('span', { text: '题型倾向' }), tiltChips]),
     // 置灰的原因就写在这儿，不用去猜：App 端一直有这行，网页端漏了
     tiltOff.length
@@ -851,6 +880,7 @@ function typesCard() {
         checked: n > 0,
         onchange: (e) => {
           spec.counts[t] = e.target.checked ? Math.max(1, defaultCountFor(t)) : 0;
+          spec.countsLocked = true;
           save();
           render();
         },
@@ -860,6 +890,7 @@ function typesCard() {
     ]));
     item.appendChild(stepper(n, (v) => {
       spec.counts[t] = v;
+      spec.countsLocked = true;
       save();
       render();
     }, { min: 0, max: 200 }));
@@ -871,11 +902,27 @@ function typesCard() {
       button('全选常用', 'ghost', () => {
         spec.counts = {};
         types.slice(0, 3).forEach((t) => { spec.counts[t] = defaultCountFor(t); });
+        spec.countsLocked = true;
         save();
         render();
       }),
-      button('清空', 'ghost', () => { spec.counts = {}; save(); render(); }),
+      button('恢复推荐配比', 'ghost', () => {
+        spec.countsLocked = false;
+        recomputeCounts();
+        save();
+        render();
+        toast('已按当前年级/科目/卷型恢复推荐配比');
+      }),
+      button('清空', 'ghost', () => {
+        spec.counts = {};
+        spec.countsLocked = true;
+        save();
+        render();
+      }),
     ]),
+    spec.countsLocked
+      ? h('p', { class: 'hint', text: '配比已按你手调的数字锁定：点上面的倾向 / 卷型 / 学期不会冲掉它。想换回推荐配比，点「恢复推荐配比」。' })
+      : null,
     list,
   );
 }
@@ -1422,6 +1469,36 @@ function moveQuestion(hit, dir) {
   setTimeout(() => render(), 0);
 }
 
+/**
+ * 换一题：只把这一题的题干 / 答案 / 配图换掉，位置、栏数、页数一律不动。
+ * 换不出来（题型没有生成器、或题库里同大类只有这一道）就如实说，绝不拿原题假装换过。
+ */
+function rerollQuestion(hit) {
+  const q = hit.q;
+  const oldStem = q.stem;
+  const seed = ((Date.now() ^ Math.imul(q.no + 1, 0x9e3779b1)) >>> 0);
+  const fresh = rerollOne(q, state.spec, state.paper.questions, seed);
+  if (!fresh) {
+    toast('这一题换不出新的：题型没有生成器，或同题库里没有别的题了');
+    return;
+  }
+  if (fresh.stem === oldStem) {
+    toast('换出来还是同一道，再点一次试试');
+    return;
+  }
+  q.stem = fresh.stem;
+  q.answer = fresh.answer ?? '';
+  q.topic = fresh.topic ?? q.topic;
+  if (fresh.figure !== undefined) q.figure = fresh.figure;
+  if (fresh.srcType) q.srcType = fresh.srcType;
+  syncPaper();
+  save();
+  const res = repaintQuestion(state.result.pages, q.uid, q.stem);
+  repaintAnswer(state.result.pages, q.uid, q.answer);
+  stageCtx?.draw();
+  toast(res?.overflow ? '换好了：这道题偏长，字号缩到 70%' : '换好了，其它题和页数都没动');
+}
+
 function removeQuestion(hit) {
   const list = state.paper.sections[hit.si].questions;
   if (list.length <= 1) { toast('这一大题只剩一道题了，删掉整段就空了'); return; }
@@ -1690,6 +1767,7 @@ function fillEditorPanel(panel) {
         stageCtx?.draw();
       }), '算式题改题干会自动重算'),
       h('div', { class: 'edit-actions' }, [
+        button('↻ 换一题', 'ghost', () => rerollQuestion(hit)),
         button('↑ 上移', 'ghost', () => moveQuestion(hit, -1)),
         button('↓ 下移', 'ghost', () => moveQuestion(hit, 1)),
         button('删除', 'ghost danger', () => removeQuestion(hit)),
