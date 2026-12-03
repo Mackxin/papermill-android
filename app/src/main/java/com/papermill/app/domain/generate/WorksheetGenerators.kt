@@ -37,7 +37,8 @@ private fun bound(grade: Int): Int = when {
 
 // ------------------------------------------------------------------ 填括号
 
-/** 4－？＝1、？＋8＝13 —— 缺项填空，练习逆运算 */
+/** 4－（　）＝1、（　）＋8＝13 —— 缺项填空，练习逆运算。
+ *  空位直接印在算式里，末尾不再重复印一个答题括号。 */
 object FillBlankGenerator : BaseGenerator() {
     override val type = QuestionType.FILL_BLANK
     override val subject = Subject.MATH
@@ -54,28 +55,29 @@ object FillBlankGenerator : BaseGenerator() {
             0 -> {
                 val c = r(rng, 3, max)
                 val a = r(rng, 1, c - 1)
-                "$a＋？＝$c（　　）" to "${c - a}"
+                "$a＋（　）＝$c" to "${c - a}"
             }
             1 -> {
                 val a = r(rng, 3, max)
                 val c = r(rng, 0, a - 1)
-                "$a－？＝$c（　　）" to "${a - c}"
+                "$a－（　）＝$c" to "${a - c}"
             }
             2 -> {
                 val c = r(rng, 3, max)
                 val b = r(rng, 1, c - 1)
-                "？＋$b＝$c（　　）" to "${c - b}"
+                "（　）＋$b＝$c" to "${c - b}"
             }
             else -> {
                 val b = r(rng, 1, (max / 2).coerceAtLeast(2))
                 val c = r(rng, 0, (max / 2).coerceAtLeast(2))
-                "？－$b＝$c（　　）" to "${b + c}"
+                "（　）－$b＝$c" to "${b + c}"
             }
         }
     }
 }
 
-/** ？＋8＝10 —— 凑十 / 凑二十，进位加法的地基 */
+/** （　）＋8＝10 —— 凑十 / 凑二十，进位加法的地基。
+ *  与填括号同一规矩：空位印在算式里，末尾不重复印答题括号。 */
 object MakeTenGenerator : BaseGenerator() {
     override val type = QuestionType.MAKE_TEN
     override val subject = Subject.MATH
@@ -90,9 +92,9 @@ object MakeTenGenerator : BaseGenerator() {
         val base = if (ctx.grade <= 1 || rng.nextBoolean()) 10 else 20
         val b = r(rng, 1, base - 1)
         return if (rng.nextBoolean()) {
-            "？＋$b＝$base（　　）" to "${base - b}"
+            "（　）＋$b＝$base" to "${base - b}"
         } else {
-            "$b＋（　　）＝$base" to "${base - b}"
+            "$b＋（　）＝$base" to "${base - b}"
         }
     }
 }

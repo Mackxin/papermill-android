@@ -34,7 +34,8 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
 // ------------------------------------------------------------------ 填括号
 
-/** 4－？＝1、？＋8＝13 —— 缺项填空，练逆运算 */
+/** 4－（　）＝1、（　）＋8＝13 —— 缺项填空，练逆运算。
+ *  空位直接印在算式里，末尾不再重复印一个答题括号。 */
 export const FillBlankGenerator = {
   type: 'FILL_BLANK',
   subject: Subject.MATH,
@@ -51,22 +52,22 @@ export const FillBlankGenerator = {
       case 0: {
         const c = r(rng, 3, max);
         const a = r(rng, 1, c - 1);
-        return [`${a}＋？＝${c}（　　）`, `${c - a}`];
+        return [`${a}＋（　）＝${c}`, `${c - a}`];
       }
       case 1: {
         const a = r(rng, 3, max);
         const c = r(rng, 0, a - 1);
-        return [`${a}－？＝${c}（　　）`, `${a - c}`];
+        return [`${a}－（　）＝${c}`, `${a - c}`];
       }
       case 2: {
         const c = r(rng, 3, max);
         const b = r(rng, 1, c - 1);
-        return [`？＋${b}＝${c}（　　）`, `${c - b}`];
+        return [`（　）＋${b}＝${c}`, `${c - b}`];
       }
       default: {
         const b = r(rng, 1, Math.max(2, idiv(max, 2)));
         const c = r(rng, 0, Math.max(2, idiv(max, 2)));
-        return [`？－${b}＝${c}（　　）`, `${b + c}`];
+        return [`（　）－${b}＝${c}`, `${b + c}`];
       }
     }
   },
@@ -74,7 +75,8 @@ export const FillBlankGenerator = {
 
 // ------------------------------------------------------------------ 凑十
 
-/** ？＋8＝10 —— 凑十 / 凑二十，进位加法的地基 */
+/** （　）＋8＝10 —— 凑十 / 凑二十，进位加法的地基。
+ *  与填括号同一规矩：空位印在算式里，末尾不重复印答题括号。 */
 export const MakeTenGenerator = {
   type: 'MAKE_TEN',
   subject: Subject.MATH,
@@ -90,9 +92,9 @@ export const MakeTenGenerator = {
     const base = ctx.grade <= 1 || rng.nextBoolean() ? 10 : 20;
     const b = r(rng, 1, base - 1);
     if (rng.nextBoolean()) {
-      return [`？＋${b}＝${base}（　　）`, `${base - b}`];
+      return [`（　）＋${b}＝${base}`, `${base - b}`];
     }
-    return [`${b}＋（　　）＝${base}`, `${base - b}`];
+    return [`${b}＋（　）＝${base}`, `${base - b}`];
   },
 };
 

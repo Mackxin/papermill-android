@@ -1800,6 +1800,35 @@ await test('错题优先 · 真题卷里错过的题会被优先抽回来', asyn
 });
 
 
+// ---------------------------------------------------------------- 填括号格式（v0.30.1）
+
+await test('填括号 / 凑十 · 空位印进算式，末尾不再重复印答题括号', async () => {
+  // 用户截图：? + 1 = 6（ ）——他要求把问号换成括号、删掉最右边那个括号。
+  const { compose, defaultSpec } = await import('./js/core/composer.js');
+  let checked = 0;
+  for (const grade of [0, 1, 2, 3]) {
+    const spec = defaultSpec(grade, ['MATH']);
+    spec.counts = { FILL_BLANK: 30, MAKE_TEN: 30 };
+    const paper = compose(spec);
+    const qs = paper.questions.filter((q) => q.type === 'FILL_BLANK' || q.type === 'MAKE_TEN');
+    if (!qs.length) throw new Error(`${grade} 年级没抽出填括号/凑十题`);
+    for (const q of qs) {
+      if (q.stem.includes('？') || q.stem.includes('?')) {
+        throw new Error(`题干里还有问号：${q.stem}`);
+      }
+      if (!q.stem.includes('（　）')) {
+        throw new Error(`题干里没有空括号：${q.stem}`);
+      }
+      if (/（\s*）\s*$/.test(q.stem)) {
+        throw new Error(`末尾还有多余的答题括号：${q.stem}`);
+      }
+      if (!/^\d|[（(]/.test(q.stem)) throw new Error(`题干格式怪：${q.stem}`);
+      checked++;
+    }
+  }
+  return `四个年级共 ${checked} 道题，空位都在算式里、末尾无多余括号`;
+});
+
 // ---------------------------------------------------------------- A/B/C（v0.30.0）
 
 await test('难度三档 · 界面有基础/标准/提高，真题按档抽、标准档不筛', async () => {
