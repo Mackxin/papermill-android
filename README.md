@@ -224,6 +224,32 @@ export ANDROID_HOME=$HOME/Library/Android/sdk
 
 产物：`app/build/outputs/apk/release/app-release.apk`（用 debug keystore 签名，方便覆盖安装、数据不丢）。
 
+### 发版必须做的一步：发 GitHub Release
+
+**只 commit + push 不算发版** —— App 里的「检查更新」读的是 GitHub Releases API，不是 commit。
+v0.28.0～v0.30.0 就因为漏了这步，用户装了新版后检查更新一直显示「已是最新版本」，
+下载入口根本不出现（Release 停在 v0.27.1，比本机的旧，`isNewer` 判 false）。
+
+```bash
+# 1) 改 app/build.gradle.kts 的 versionCode / versionName，编 release
+./gradlew :app:assembleRelease
+cp app/build/outputs/apk/release/app-release.apk papermill-vX.Y.Z.apk
+
+# 2) commit + push（常规版本保存）
+# 3) 发 Release，把 APK 作为 asset 上传 —— 这一步不能省
+export PATH="$HOME/.local/bin:$PATH"
+gh release create vX.Y.Z papermill-vX.Y.Z.apk \
+  --repo Mackxin/papermill-android --title "vX.Y.Z · 简述" --notes-file /tmp/release-notes.md
+
+# 4) 验证：latest 应该是刚发的版本，且带 .apk asset
+curl -s https://api.github.com/repos/Mackxin/papermill-android/releases/latest \
+  | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['tag_name'], [a['name'] for a in d['assets']])"
+```
+
+App 内的更新链路：检查更新 → App 内直接下载 APK（有进度条）→ 下完自动调系统安装器。
+Android 8+ 第一次会跳「允许安装未知应用」授权页，授权后回来点一次「安装已下载的」即可
+（包还在缓存里，不用重下）。这一步是系统限制，App 没法替用户静默安装。
+
 ## 版本
 
 | 版本 | 内容 |
