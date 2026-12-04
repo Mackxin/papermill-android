@@ -74,6 +74,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -132,6 +134,42 @@ data class GradingSession(
     val grade: Int,
     val subjectCode: String,
     val items: List<SavedQuestion>,
+)
+
+/** v0.31.0 工作台增强：一行常用设置（题型配比按枚举名存，读档时再还原）。 */
+data class PaperPreset(
+    val id: String,
+    val name: String,
+    val grade: Int,
+    val subjectCodes: String,
+    val counts: Map<String, Int>,
+    val difficulty: Int,
+    val tilt: String,
+    val kind: String,
+    val term: Int,
+    val columns: Int,
+    val targetPages: Int,
+    val margin: Float,
+    val bodySize: Float,
+    val lineGap: String,
+    val orientation: String,
+    val createdAt: String,
+)
+
+data class PrintPreset(
+    val id: String,
+    val name: String,
+    val values: Map<String, String>,
+)
+
+data class QuestionFeedback(
+    val id: String,
+    val no: Int,
+    val reason: String,
+    val note: String,
+    val stem: String,
+    val answer: String,
+    val at: String,
 )
 
 private data class Built(
@@ -649,6 +687,22 @@ class AppState(private val rawContext: Context) {
     var dockTabs by mutableStateOf(DEFAULT_DOCK_TABS)
         private set
 
+    // ---------------- v0.31.0 工作台增强 ----------------
+
+    var presets by mutableStateOf(emptyList<PaperPreset>())
+        private set
+    var printPresets by mutableStateOf(emptyList<PrintPreset>())
+        private set
+    var feedback by mutableStateOf(emptyList<QuestionFeedback>())
+        private set
+    var bankPackName by mutableStateOf("")
+        private set
+    var bankPackCount by mutableStateOf(0)
+        private set
+    /** 最近一次换一题的前后对照；只留一条，够用且不占地方 */
+    var lastReroll by mutableStateOf<Pair<GeneratedQuestion, GeneratedQuestion>?>(null)
+        private set
+
     /** 打开一个页签；它被隐藏时退到「更多」，不会白屏 */
     fun isTabScreen(s: Screen): Boolean = dockTabs.any { it.screen == s }
 
@@ -752,6 +806,112 @@ class AppState(private val rawContext: Context) {
      * 半新半旧的对象会把别的字段冲回默认值 —— 用户改了页脚，顺手切一下 dock 玻璃，
      * 页脚就悄悄变回去了。所以所有写入统一走这一个出口。
      */
+    private fun stringMapJson(map: Map<String, String>): JSONObject = JSONObject().apply {
+        map.forEach { put(it.key, it.value) }
+    }
+
+    private fun intMapJson(map: Map<String, Int>): JSONObject = JSONObject().apply {
+        map.forEach { put(it.key, it.value) }
+    }
+
+    private fun jsonToStringMap(o: JSONObject?): Map<String, String> {
+        if (o == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        o.keys().forEach { out[it] = o.optString(it, "") }
+        return out
+    }
+
+    private fun jsonToIntMap(o: JSONObject?): Map<String, Int> {
+        if (o == null) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        o.keys().forEach { out[it] = o.optInt(it, 0) }
+        return out
+    }
+
+    /** v0.31.0：工作台三张小清单塞一份 JSON，读坏了只丢清单，不动主设置。 */
+    private fun serializeWorkbench(): String = JSONObject().apply {
+        put("presets", JSONArray().apply {
+            presets.forEach { p ->
+                put(JSONObject()
+                    .put("id", p.id).put("name", p.name).put("grade", p.grade)
+                    .put("subjectCodes", p.subjectCodes).put("counts", intMapJson(p.counts))
+                    .put("difficulty", p.difficulty).put("tilt", p.tilt).put("kind", p.kind)
+                    .put("term", p.term).put("columns", p.columns).put("targetPages", p.targetPages)
+                    .put("margin", p.margin.toDouble()).put("bodySize", p.bodySize.toDouble())
+                    .put("lineGap", p.lineGap).put("orientation", p.orientation)
+                    .put("createdAt", p.createdAt))
+            }
+        })
+        put("printPresets", JSONArray().apply {
+            printPresets.forEach { p ->
+                put(JSONObject().put("id", p.id).put("name", p.name).put("values", stringMapJson(p.values)))
+            }
+        })
+        put("feedback", JSONArray().apply {
+            feedback.forEach { f ->
+                put(JSONObject()
+                    .put("id", f.id).put("no", f.no).put("reason", f.reason).put("note", f.note)
+                    .put("stem", f.stem).put("answer", f.answer).put("at", f.at))
+            }
+        })
+        put("bankPackName", bankPackName)
+        put("bankPackCount", bankPackCount)
+    }.toString()
+
+    private fun applyWorkbench(raw: String) {
+        if (raw.isBlank()) return
+        runCatching {
+            val o = JSONObject(raw)
+            val ps = ArrayList<PaperPreset>()
+            o.optJSONArray("presets")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val x = arr.optJSONObject(i) ?: continue
+                    ps.add(PaperPreset(
+                        id = x.optString("id"), name = x.optString("name"),
+                        grade = x.optInt("grade", 3).coerceIn(0, 9),
+                        subjectCodes = x.optString("subjectCodes", "MATH"),
+                        counts = jsonToIntMap(x.optJSONObject("counts")),
+                        difficulty = x.optInt("difficulty", 2).coerceIn(1, 3),
+                        tilt = x.optString("tilt", Tilt.BALANCED.name),
+                        kind = x.optString("kind", PaperKind.ALL.name),
+                        term = x.optInt("term", 1).coerceIn(0, 2),
+                        columns = x.optInt("columns", 2).coerceIn(1, 4),
+                        targetPages = x.optInt("targetPages", 0).coerceIn(0, 8),
+                        margin = x.optDouble("margin", 40.0).toFloat(),
+                        bodySize = x.optDouble("bodySize", 11.0).toFloat(),
+                        lineGap = x.optString("lineGap", LineGap.COMPACT.name),
+                        orientation = x.optString("orientation", PageOrientation.PORTRAIT.name),
+                        createdAt = x.optString("createdAt", ""),
+                    ))
+                }
+            }
+            presets = ps.take(12)
+
+            val prs = ArrayList<PrintPreset>()
+            o.optJSONArray("printPresets")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val x = arr.optJSONObject(i) ?: continue
+                    prs.add(PrintPreset(x.optString("id"), x.optString("name"), jsonToStringMap(x.optJSONObject("values"))))
+                }
+            }
+            printPresets = prs.take(8)
+
+            val fs = ArrayList<QuestionFeedback>()
+            o.optJSONArray("feedback")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val x = arr.optJSONObject(i) ?: continue
+                    fs.add(QuestionFeedback(
+                        x.optString("id"), x.optInt("no"), x.optString("reason"), x.optString("note"),
+                        x.optString("stem"), x.optString("answer"), x.optString("at"),
+                    ))
+                }
+            }
+            feedback = fs.take(200)
+            bankPackName = o.optString("bankPackName", "")
+            bankPackCount = o.optInt("bankPackCount", 0)
+        }
+    }
+
     fun saveSettings() {
         runCatching {
             LocalStore.saveSettings(
@@ -781,6 +941,7 @@ class AppState(private val rawContext: Context) {
                     layoutVersion = LAYOUT_VERSION,
                     activeStudentId = activeStudentId,
                     term = term,
+                    workbenchJson = serializeWorkbench(),
                 ),
             )
         }
@@ -810,6 +971,8 @@ class AppState(private val rawContext: Context) {
         examPer = s.examPer.coerceIn(1, 30)
         activeStudentId = s.activeStudentId
         term = s.term.coerceIn(0, 2)
+        // v0.31.0：常用设置 / 打印预设 / 反馈 / 题库包名
+        applyWorkbench(s.workbenchJson)
         // v0.30.0：冷启动恢复手调配比；只认当前年级真能出的题型
         if (s.countsText.isNotBlank()) {
             val ok = PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts.keys
@@ -2012,6 +2175,31 @@ class AppState(private val rawContext: Context) {
         busy = false
     }
 
+    /** 批量导出：把试卷库里最近几套重新排成 PDF，一次交给系统分享。 */
+    suspend fun shareRecentPdfs(limit: Int = 5) {
+        val list = savedPapers.take(limit.coerceIn(1, 10))
+        if (list.isEmpty()) { toast = "试卷库还是空的"; return }
+        busy = true
+        try {
+            val files = withContext(Dispatchers.IO) {
+                list.mapIndexed { i, saved ->
+                    val spec = LocalStore.toSpec(saved)
+                        .copy(title = saved.title, seed = saved.createdAt)
+                        .withCurrentLayout()
+                    val gp = PaperComposer.compose(spec)
+                    val rendered = PaperRenderer.render(PaperAssembler.build(gp))
+                    val safe = saved.title.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "-").take(30)
+                    PdfExporter.write(ctx, "batch-${i + 1}-${safe}.pdf", rendered.bytes)
+                }
+            }
+            PdfSharer.sharePdfs(ctx, files, "最近 ${files.size} 套试卷")
+            toast = "已准备好 ${files.size} 套 PDF，选一个应用发送"
+        } catch (t: Throwable) {
+            toast = "批量导出失败：${t.message}"
+        }
+        busy = false
+    }
+
     suspend fun generateMistakePaper() {
         val pool = mistakes.filter { it.mastery != "MASTERED" }
             .groupBy { it.topic }
@@ -2307,14 +2495,35 @@ class AppState(private val rawContext: Context) {
             if (fresh == null) {
                 toast = "这类题暂时抽不出新题了，可换其它题型"
             } else {
+                val replaced = fresh.copy(no = no)
+                lastReroll = old to replaced
                 val sections = gp.sections.map { s ->
-                    s.copy(questions = s.questions.map { q -> if (q.no == no) fresh.copy(no = no) else q })
+                    s.copy(questions = s.questions.map { q -> if (q.no == no) replaced else q })
                 }
                 reRender(gp.copy(sections = sections, questions = sections.flatMap { it.questions }))
-                toast = "第 $no 题已换"
+                toast = "第 $no 题已换；可在「更多」看前后对照"
             }
         } catch (t: Throwable) {
             toast = "换题失败：${t.message}"
+        }
+        busy = false
+    }
+
+    /** 把最近一次「换一题」还原；只改这一题，其它题和页数不动。 */
+    suspend fun restoreLastReroll() {
+        val gp = paper ?: return
+        val pair = lastReroll ?: run { toast = "还没有换过题"; return }
+        busy = true
+        try {
+            val old = pair.first
+            val sections = gp.sections.map { s ->
+                s.copy(questions = s.questions.map { q -> if (q.no == old.no) old else q })
+            }
+            reRender(gp.copy(sections = sections, questions = sections.flatMap { it.questions }))
+            lastReroll = null
+            toast = "已还原第 ${old.no} 题"
+        } catch (t: Throwable) {
+            toast = "还原失败：${t.message}"
         }
         busy = false
     }
@@ -2657,6 +2866,168 @@ class AppState(private val rawContext: Context) {
                 Intent.createChooser(send, "发送备份").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }.onFailure { toast = "分享失败：${it.message}" }
+    }
+
+    // ---------------------------------------------------------------- v0.31.0 工作台增强
+
+    /** 题库体检：App 端与网页端同口径——只报真实条数，不报编造的覆盖率。 */
+    fun contentHealthRows(): List<Triple<String, String, String>> {
+        ExamBank.warmUp(ctx)
+        fun level(n: Int, good: Int, ok: Int) = when {
+            n >= good -> "充足"
+            n >= ok -> "可用"
+            else -> "偏少"
+        }
+        return listOf(
+            Triple("真题库", "${ExamBank.items.size} 道", level(ExamBank.items.size, 10000, 1000)),
+            Triple("课标题库", "${CurriculumBank.totalQuestions()} 道", level(CurriculumBank.totalQuestions(), 8000, 1000)),
+            Triple("小学科学", "${ScienceBank.total()} 道", level(ScienceBank.total(), 500, 100)),
+            Triple("参考词表", "${RefBank.cnWords.size + RefBank.enWords.size} 词", "可用"),
+        )
+    }
+
+    fun savePreset(name: String) {
+        val used = if (countsLocked && counts.isNotEmpty()) counts else PaperComposer.defaultSpec(grade, subjects, tilt, kind).counts
+        val p = PaperPreset(
+            id = "u_${System.currentTimeMillis().toString(36)}",
+            name = name.ifBlank { "${GradeProfiles.gradeLabel(grade)} · ${subjects.firstOrNull()?.label ?: subject.label}" },
+            grade = grade,
+            subjectCodes = subjects.joinToString(",") { it.name }.ifBlank { subject.name },
+            counts = used.mapKeys { it.key.name },
+            difficulty = difficulty, tilt = tilt.name, kind = kind.name, term = term,
+            columns = columns, targetPages = targetPages, margin = margin, bodySize = bodySize,
+            lineGap = lineGap.name, orientation = orientation.name,
+            createdAt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()),
+        )
+        presets = (listOf(p) + presets).take(12)
+        saveSettings()
+        toast = "已存常用设置：${p.name}"
+    }
+
+    fun applyPreset(p: PaperPreset) {
+        grade = p.grade.coerceIn(0, 9)
+        subjects = p.subjectCodes.split(',').mapNotNull { runCatching { Subject.valueOf(it.trim()) }.getOrNull() }
+            .ifEmpty { listOf(Subject.MATH) }
+        subject = subjects.first()
+        counts = p.counts.mapNotNull { (k, v) ->
+            runCatching { QuestionType.valueOf(k) }.getOrNull()?.let { it to v.coerceIn(1, 100) }
+        }.toMap()
+        countsLocked = counts.isNotEmpty()
+        difficulty = p.difficulty.coerceIn(1, 3)
+        tilt = runCatching { Tilt.valueOf(p.tilt) }.getOrDefault(Tilt.BALANCED)
+        kind = runCatching { PaperKind.valueOf(p.kind) }.getOrDefault(PaperKind.ALL)
+        term = p.term.coerceIn(0, 2)
+        columns = p.columns.coerceIn(1, 4)
+        targetPages = p.targetPages.coerceIn(0, 8)
+        margin = p.margin.coerceIn(8f, 60f)
+        bodySize = p.bodySize.coerceIn(8f, 14f)
+        lineGap = runCatching { LineGap.valueOf(p.lineGap) }.getOrDefault(LineGap.COMPACT)
+        orientation = runCatching { PageOrientation.valueOf(p.orientation) }.getOrDefault(PageOrientation.PORTRAIT)
+        titleOverride = null
+        normalizeKind()
+        saveSettings()
+        toast = "已套用「${p.name}」"
+    }
+
+    fun savePrintPreset() {
+        val values = mapOf(
+            "margin" to margin.toString(), "bodySize" to bodySize.toString(),
+            "lineGap" to lineGap.name, "lineGapCustom" to lineGapCustom.toString(),
+            "columns" to columns.toString(), "orientation" to orientation.name,
+            "headerOneLine" to headerOneLine.toString(), "showNameRow" to showNameRow.toString(),
+            "targetPages" to targetPages.toString(),
+        )
+        val p = PrintPreset("pr_${System.currentTimeMillis().toString(36)}", "${orientation.shortLabel} ${margin.toInt()}pt · ${bodySize.toInt()}pt", values)
+        printPresets = (listOf(p) + printPresets).take(8)
+        saveSettings()
+        toast = "已存打印预设：${p.name}"
+    }
+
+    fun applyPrintPreset(p: PrintPreset) {
+        p.values.forEach { (k, v) ->
+            when (k) {
+                "margin" -> margin = v.toFloatOrNull()?.coerceIn(8f, 60f) ?: margin
+                "bodySize" -> bodySize = v.toFloatOrNull()?.coerceIn(8f, 14f) ?: bodySize
+                "lineGap" -> lineGap = runCatching { LineGap.valueOf(v) }.getOrDefault(lineGap)
+                "lineGapCustom" -> lineGapCustom = v.toFloatOrNull()?.coerceIn(0f, 24f) ?: lineGapCustom
+                "columns" -> columns = v.toIntOrNull()?.coerceIn(1, 4) ?: columns
+                "orientation" -> orientation = runCatching { PageOrientation.valueOf(v) }.getOrDefault(orientation)
+                "headerOneLine" -> headerOneLine = v.toBoolean()
+                "showNameRow" -> showNameRow = v.toBoolean()
+                "targetPages" -> targetPages = v.toIntOrNull()?.coerceIn(0, 8) ?: targetPages
+            }
+        }
+        saveSettings()
+        toast = "已套用打印预设：${p.name}"
+    }
+
+    fun addFeedback(reason: String, note: String) {
+        val qs = paper?.questions?.filter { it.no in selectedNos }.orEmpty()
+        if (qs.isEmpty()) { toast = "先勾选要反馈的题"; return }
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val added = qs.map { q ->
+            QuestionFeedback(
+                id = "f_${System.currentTimeMillis().toString(36)}_${q.no}", no = q.no, reason = reason, note = note,
+                stem = q.stem, answer = q.answer, at = day,
+            )
+        }
+        feedback = (added + feedback).take(200)
+        saveSettings()
+        toast = "已记下 ${added.size} 道题的反馈"
+    }
+
+    fun feedbackText(): String = buildString {
+        append("试卷工坊 · 题目反馈\n")
+        append("导出时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())}\n\n")
+        if (feedback.isEmpty()) append("（暂无反馈）\n")
+        feedback.forEach {
+            append("${it.no}. [${it.reason}] ${it.stem}\n")
+            append("   答案：${it.answer}\n")
+            if (it.note.isNotBlank()) append("   备注：${it.note}\n")
+            append("   日期：${it.at}\n\n")
+        }
+    }
+
+    private fun shareTextFile(name: String, text: String) {
+        val file = File(ctx.cacheDir, name)
+        file.writeText(text)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            ctx.startActivity(Intent.createChooser(send, "发送反馈").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { toast = "分享失败：${it.message}" }
+    }
+
+    fun shareFeedback() {
+        if (feedback.isEmpty()) { toast = "还没有反馈"; return }
+        shareTextFile("papermill-feedback.txt", feedbackText())
+    }
+
+    suspend fun importBankPack(uri: Uri) {
+        val raw = withContext(Dispatchers.IO) {
+            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        }
+        if (raw.isNullOrBlank()) { toast = "题库包读取失败"; return }
+        val n = runCatching { ExamBank.importPack(ctx, raw) }
+            .onFailure { toast = "题库包格式不对：${it.message}" }
+            .getOrNull() ?: return
+        bankPackName = "导入的题库包"
+        bankPackCount = n
+        saveSettings()
+        toast = "已载入题库包：$n 道"
+    }
+
+    fun clearBankPack() {
+        ExamBank.clearOverride(ctx)
+        bankPackName = ""
+        bankPackCount = 0
+        saveSettings()
+        toast = "已恢复内置题库"
     }
 
     // ---------------------------------------------------------------- 更新

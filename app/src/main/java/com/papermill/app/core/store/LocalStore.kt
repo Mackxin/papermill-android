@@ -116,6 +116,12 @@ data class AppSettings(
     /** 勾了哪几类真题，逗号分隔的 ExamFamily 名字 */
     val examFamilies: String = "BLANK,CHOICE,JUDGE,APPLY",
     val examPer: Int = 5,
+    /**
+     * v0.31.0 工作台增强：常用设置 / 打印预设 / 题目反馈 / 题库包名。
+     * 单独塞一个 JSON 字符串，是因为这三类数据都是「用户本地小清单」，
+     * 没必要为它们改一次 settings 结构；读坏了也只丢清单，不影响出卷主设置。
+     */
+    val workbenchJson: String = "",
 )
 
 /**
@@ -212,6 +218,7 @@ object LocalStore {
                 exam = o.optBoolean("exam", false),
                 examFamilies = o.optString("examFamilies", "BLANK,CHOICE,JUDGE,APPLY"),
                 examPer = o.optInt("examPer", 5).coerceIn(1, 30),
+                workbenchJson = o.optString("workbenchJson", ""),
             )
         }.getOrDefault(AppSettings())
     }
@@ -244,6 +251,7 @@ object LocalStore {
                     .put("exam", settings.exam)
                     .put("examFamilies", settings.examFamilies)
                     .put("examPer", settings.examPer)
+                    .put("workbenchJson", settings.workbenchJson)
                     .toString(2)
             )
         }

@@ -1921,6 +1921,99 @@ await test('换一题 · 点↻只换这一道，题干变了、题号和页数�
   return `第 1 题已换 · 页数 ${oldPages} 不变 · 题号不变`;
 });
 
+// 57 ---------------------------------------------------------------
+await test('工作台增强 · 常用设置与打印预设能存能套用', async () => {
+  await freshApp();
+  const st = D().defaultView.__papermill;
+  const before = { grade: st.spec.grade, difficulty: st.spec.difficulty, margin: st.spec.margin };
+  const presetCard = qa('#view .card').find((c) => T(c.querySelector('h2')) === '常用设置');
+  if (!presetCard) throw new Error('出卷页没有「常用设置」卡片');
+  [...presetCard.querySelectorAll('button')].find((b) => T(b) === '保存当前设置').click();
+  await sleep(250);
+  if (st.presets.length !== 1) throw new Error(`常用设置没存上：${st.presets.length}`);
+  const layoutCard = qa('#view .card').find((c) => T(c.querySelector('h2')) === '卷面定制');
+  if (!layoutCard) throw new Error('没有「卷面定制」卡片');
+  const savePrint = [...layoutCard.querySelectorAll('button')].find((b) => T(b).includes('存当前版式'));
+  if (!savePrint) throw new Error('没有「存当前版式」按钮');
+  savePrint.click();
+  await sleep(250);
+  if (st.printPresets.length !== 1) throw new Error(`打印预设没存上：${st.printPresets.length}`);
+  viewChip('难度', st.spec.difficulty === 3 ? '标准' : '提高').click();
+  await sleep(250);
+  if (st.spec.difficulty === before.difficulty) throw new Error('难度没改，后面无法验证套用');
+  D().defaultView.__papermill.presets[0] && qa('#view .card').find((c) => T(c.querySelector('h2')) === '常用设置')
+    .querySelector('.template-chip').click();
+  await sleep(250);
+  if (st.spec.difficulty !== before.difficulty) throw new Error(`套用后难度没回来：${st.spec.difficulty}`);
+  return `常用设置 1 套 · 打印预设 1 套 · 难度回到 ${before.difficulty}`;
+});
+
+// 58 ---------------------------------------------------------------
+await test('工作台增强 · 题库体检 / 题库包 / 反馈在「更多」可见', async () => {
+  dock('更多');
+  await waitFor(() => qa('#view .card h2').some((n) => T(n) === '题库体检'), '题库体检卡片');
+  const heads = qa('#view .card h2').map(T);
+  ['题库体检', '题库增量更新', '题目反馈', '工作台增强'].forEach((name) => {
+    if (!heads.includes(name)) throw new Error(`「更多」里没有「${name}」`);
+  });
+  const rows = qa('#view .health-row').length;
+  if (rows < 6) throw new Error(`题库体检只有 ${rows} 行`);
+  return `${heads.length} 张卡 · 体检 ${rows} 行`;
+});
+
+// 59 ---------------------------------------------------------------
+await test('工作台增强 · ZIP 打包器可用，批量导出入口在试卷库', async () => {
+  const tools = D().defaultView.__papermillTools;
+  if (!tools?.zipStore) throw new Error('没有暴露 ZIP 打包器');
+  const zip = await tools.zipStore([
+    { name: 'a.txt', data: 'hello' },
+    { name: '子目录/b.txt', data: 'world' },
+  ]);
+  if (zip.size < 200) throw new Error(`ZIP 太小：${zip.size}`);
+  goCreate();
+  await waitFor(() => q('#view .create-actions'), '出卷页');
+  await generate();
+  const st = D().defaultView.__papermill;
+  const saveBtn = qa('#view .preview-toolbar .btn').find((b) => T(b) === '存进试卷库');
+  if (!saveBtn) throw new Error('没有「存进试卷库」按钮');
+  saveBtn.click();
+  await sleep(150);
+  dock('试卷库');
+  await waitFor(() => q('#view .lib-list'), '试卷库');
+  const batch = qa('#view .btn').find((b) => T(b).includes('批量导出 PDF'));
+  if (!batch) throw new Error('试卷库没有「批量导出 PDF」按钮');
+  batch.click();
+  await waitFor(() => modal() && T(modal().querySelector('h3')).includes('批量导出'), '批量导出弹窗');
+  closeModal();
+  if (!st.history.length) throw new Error('试卷库没存上');
+  return `ZIP ${zip.size} 字节 · 试卷库 ${st.history.length} 套可批量导出`;
+});
+
+// 60 ---------------------------------------------------------------
+await test('工作台增强 · 换一题可锁定，前后对照能还原', async () => {
+  await freshApp();
+  await generate();
+  const editBtn = qa('#view .preview-toolbar .btn').find((b) => T(b).includes('编辑排版'));
+  if (!editBtn) throw new Error('没有「编辑排版」按钮');
+  editBtn.click();
+  await waitFor(() => qa('#view .hit').length > 0, '纸面热区', 8000);
+  qa('#view .hit')[0].click();
+  await sleep(250);
+  const st = D().defaultView.__papermill;
+  const oldStem = st.paper.questions[0].stem;
+  const panel = q('#view .edit-panel');
+  const lock = [...panel.querySelectorAll('button')].find((b) => T(b).includes('锁定') && !T(b).includes('已锁定'));
+  if (!lock) throw new Error('没有「锁定」按钮');
+  lock.click();
+  await sleep(200);
+  if (!st.paper.questions[0].locked) throw new Error('锁定没写进题目');
+  const reroll = [...panel.querySelectorAll('button')].find((b) => T(b).includes('换一题'));
+  reroll.click();
+  await sleep(250);
+  if (st.paper.questions[0].stem !== oldStem) throw new Error('锁定题仍被换了');
+  return '锁定后换题跳过这道题';
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();

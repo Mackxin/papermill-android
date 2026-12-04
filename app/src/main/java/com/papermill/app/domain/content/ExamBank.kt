@@ -2,6 +2,7 @@ package com.papermill.app.domain.content
 
 import android.content.Context
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -68,9 +69,12 @@ object ExamBank {
         }
         Thread {
             try {
-                val raw = ctx.assets.open(PATH).bufferedReader().use { it.readText() }
+                val override = File(ctx.filesDir, OVERRIDE_PATH)
+                val raw = if (override.exists()) override.readText()
+                    else ctx.assets.open(PATH).bufferedReader().use { it.readText() }
                 items = parse(raw)
                 ready = true
+                failed = false
             } catch (e: Throwable) {
                 // 精简安装包 / 旧版本升级都可能没有这个 assets 文件，空库不算错误
                 failed = true
@@ -119,5 +123,32 @@ object ExamBank {
         return out
     }
 
+    /**
+     * 导入题库包。格式与 assets/papers/questions.json 完全一致。
+     * 先在内存里 parse 一遍，能解析才落盘 —— 坏包不能把原来的题库覆盖掉。
+     */
+    fun importPack(ctx: Context, raw: String): Int {
+        val parsed = parse(raw)
+        if (parsed.isEmpty()) throw IllegalArgumentException("题库包里没有可用题目")
+        File(ctx.filesDir, OVERRIDE_PATH).writeText(raw)
+        items = parsed
+        ready = true
+        failed = false
+        started.set(true)
+        return parsed.size
+    }
+
+    /** 恢复内置题库：删掉导入包并重置懒加载状态，下次点真题会重新读 assets。 */
+    fun clearOverride(ctx: Context) {
+        runCatching { File(ctx.filesDir, OVERRIDE_PATH).delete() }
+        started.set(false)
+        items = emptyList()
+        ready = false
+        failed = false
+    }
+
+    fun hasOverride(ctx: Context): Boolean = File(ctx.filesDir, OVERRIDE_PATH).exists()
+
     private const val PATH = "papers/questions.json"
+    private const val OVERRIDE_PATH = "exam_bank_override.json"
 }

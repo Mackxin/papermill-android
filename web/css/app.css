@@ -1385,3 +1385,36 @@ main.tab-create { padding-bottom: 190px; }
     max-height: none;
   }
 }
+
+/* ---------------------------------------------------------------- v0.31.0 工作台增强 */
+
+.health-list,
+.compare-list { display: grid; gap: 8px; }
+
+.health-row {
+  display: grid;
+  grid-template-columns: minmax(88px, 110px) minmax(96px, 140px) 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.health-row b { color: var(--ink); }
+.health-row span { color: var(--brand); font-variant-numeric: tabular-nums; }
+.health-row small { color: var(--ink-3); line-height: 1.45; }
+.health-row.warn span { color: var(--danger); }
+
+.compare-item {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.compare-item.on { border-color: var(--brand); background: var(--brand-soft); }
+.compare-item p { margin: 6px 0 0; color: var(--ink-2); }
+
+.field > .template-row { flex: 1; }

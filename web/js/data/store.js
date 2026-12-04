@@ -135,6 +135,18 @@ export function loadExamBank() {
   return examBankPromise;
 }
 
+/**
+ * 用户导入的题库包优先于内置真题。
+ * 包格式与 data/papers/questions.json 完全一致（{items:[...], sources:{...}}），
+ * 这样导入脚本不用为网页版另出一种格式。
+ */
+export function useExamBankPack(pack) {
+  if (!Array.isArray(pack?.items) || !pack.items.length) return false;
+  DATA.examBank = pack.items;
+  examBankPromise = Promise.resolve(DATA.examBank);
+  return true;
+}
+
 /** 按需加载某一科的课标题库（一科 2500 道题、约 0.8MB，五科全载没必要） */
 export async function loadCurriculum(subject) {
   const key = subjectKey(subject);

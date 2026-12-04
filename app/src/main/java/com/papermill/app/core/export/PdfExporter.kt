@@ -48,6 +48,24 @@ object PdfSharer {
         )
     }
 
+    /** 多套 PDF 一次分享：批量导出用。微信等应用只接受 ArrayList<Uri> 这种多附件格式。 */
+    fun sharePdfs(context: Context, files: List<File>, title: String) {
+        if (files.isEmpty()) return
+        val uris = ArrayList(
+            files.map { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it) }
+        )
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "application/pdf"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(send, "发送试卷 PDF")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+
     /**
      * 多张图片一起分享（每页一张 PNG）。
      *

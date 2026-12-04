@@ -209,6 +209,10 @@ fun PaperMillRoot(state: AppState) {
     val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch { state.openLocalPdf(uri) }
     }
+    // v0.31.0：题库包与内置 questions.json 同格式，因此用 OpenDocument 拿稳定的读权限
+    val bankLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { state.importBankPack(uri) }
+    }
 
     // 返回键：先 App 内逐层退（预览 → 来时的页面 → 首页），最后在首页再按一次才退出。
     // 旧版没接管返回键，在预览页按一下就直接回桌面，卷子和浏览位置全丢。
@@ -475,6 +479,7 @@ fun PaperMillRoot(state: AppState) {
                                     state, scope,
                                     onImport = { importLauncher.launch("*/*") },
                                     onPickPdf = { pdfLauncher.launch(arrayOf("application/pdf")) },
+                                    onPickBank = { bankLauncher.launch(arrayOf("application/json")) },
                                 )
                             }
                             item { Spacer(Modifier.height(20.dp)) }
@@ -916,6 +921,31 @@ private fun GradingDialog(
  * 这里只列当前年级 + 科目**真能出题**的题型（跟参数页同一套判断），
  * 并且标出「卷里已有 N 题」：加进已有的大题还是新起一道，用户点之前就该知道。
  */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FeedbackDialog(state: AppState, onDismiss: () -> Unit) {
+    val reasons = listOf("答案错", "有错字", "超纲", "题干不清", "其它")
+    var reason by remember { mutableStateOf(reasons.first()) }
+    var note by remember { mutableStateOf("") }
+    Dialog(onDismissRequest = onDismiss) {
+        CardSection(title = "反馈选中的题", hint = "记录题号 + 原因，之后可在「更多」导出") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                reasons.forEach { r -> ChoiceChip(r, reason == r) { reason = r } }
+            }
+            Spacer(Modifier.height(10.dp))
+            MultilineField(note, { note = it }, "补充错在哪里（可留空）", 88.dp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("取消", modifier = Modifier.weight(1f)) { onDismiss() }
+                PrimaryButton("记下来", modifier = Modifier.weight(1f)) {
+                    state.addFeedback(reason, note)
+                    onDismiss()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun AddQuestionDialog(
     types: List<QuestionType>,
@@ -1398,6 +1428,26 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
         delay(350)
         state.refreshLivePreview()
     }
+
+    CardSection(title = "常用设置", hint = "调好年级 / 科目 / 难度 / 题量后存一套，下次一点就回来") {
+        if (state.presets.isEmpty()) {
+            Text(
+                "还没有保存过。按住下面的按钮存下当前参数，最多留 12 套。",
+                fontSize = PaperDimens.CaptionSp,
+                color = PaperColors.OnSurfaceVariant,
+            )
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.presets.forEach { p ->
+                    ChoiceChip(p.name, false) { state.applyPreset(p) }
+                }
+            }
+        }
+        Spacer(Modifier.height(9.dp))
+        MiniAction("存当前设置为常用设置") { state.savePreset("") }
+    }
+
+    Spacer(Modifier.height(PaperDimens.Gap))
 
     CardSection(title = "实时预览", hint = "改参数自动刷新 · 与打印结果一致") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2371,6 +2421,9 @@ private fun PreviewScreen(
     val pct = state.lastContentFillPercent
     // 点开的是第几页；null = 没在放大
     var zoomPage by remember { mutableStateOf<Int?>(null) }
+    var feedbackOpen by remember { mutableStateOf(false) }
+
+    if (feedbackOpen) FeedbackDialog(state) { feedbackOpen = false }
 
     CardSection {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2806,6 +2859,10 @@ private fun PreviewScreen(
                 )
                 if (state.batchSelect) {
                     MiniAction(
+                        "反馈选中",
+                        enabled = state.selectedNos.isNotEmpty(),
+                    ) { feedbackOpen = true }
+                    MiniAction(
                         "删除选中",
                         color = PaperColors.Error,
                         enabled = state.selectedNos.isNotEmpty() && !state.busy,
@@ -3042,9 +3099,70 @@ private fun LazyListScope.moreScreenItems(
     scope: CoroutineScope,
     onImport: () -> Unit,
     onPickPdf: () -> Unit,
+    onPickBank: () -> Unit,
 ) {
     // 内置内容：数字全部当场从数据源算，不写死文案 —— 题库扩容后这里自动跟着变
     item { ContentSummaryCard(state.bankSize) }
+
+    item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item {
+        CardSection(title = "题库体检", hint = "只报真实条数；偏少不是 bug，没可靠题源就不编题凑数") {
+            state.contentHealthRows().forEach { (name, count, level) ->
+                ListRow(name, "$count · $level") {}
+            }
+        }
+    }
+
+    item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item {
+        CardSection(title = "工作台增强", hint = "一键成卷 · 打印预设 · 换题对照 · 题目反馈") {
+            if (state.presets.isEmpty()) {
+                Text(
+                    "还没有常用设置。在出卷页把年级、科目、难度和题量调好后保存一套，下次点一下就回来。",
+                    fontSize = PaperDimens.CaptionSp,
+                    color = PaperColors.OnSurfaceVariant,
+                )
+            } else {
+                state.presets.forEach { p ->
+                    Divider()
+                    ListRow(p.name, p.createdAt) { state.applyPreset(p) }
+                }
+            }
+            Divider()
+            ListRow("存当前设置为常用设置", "最多留 12 套") { state.savePreset("") }
+            Divider()
+            ListRow("存当前版式为打印预设", "页边距 / 字号 / 栏数 / 纸张") { state.savePrintPreset() }
+            state.printPresets.forEach { p ->
+                Divider()
+                ListRow("打印预设：${p.name}", "点一下套用") { state.applyPrintPreset(p) }
+            }
+            Divider()
+            ListRow(
+                "看换题对照",
+                state.lastReroll?.let { "第 ${it.first.no} 题：原题 ↔ 新题" } ?: "还没有换过题",
+            ) { state.lastReroll?.let { scope.launch { state.restoreLastReroll() } } ?: run { state.toast = "还没有换过题" } }
+            Divider()
+            ListRow("导出题目反馈", "${state.feedback.size} 条 · 分享 TXT") { state.shareFeedback() }
+        }
+    }
+
+    item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item {
+        CardSection(title = "题库增量更新", hint = "导入与内置 questions.json 同格式的题库包，无需重装 APK") {
+            Text(
+                if (state.bankPackName.isBlank()) "当前使用内置真题。导入后只保存在这台设备上。"
+                else "当前题库包：${state.bankPackName} · ${state.bankPackCount} 道",
+                fontSize = PaperDimens.CaptionSp,
+                color = PaperColors.OnSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            ListRow("选择题库包 JSON", "格式：{items:[…], sources:{…}}") { onPickBank() }
+            if (state.bankPackName.isNotBlank()) {
+                Divider()
+                ListRow("恢复内置题库", "会删掉导入的题库包") { state.clearBankPack() }
+            }
+        }
+    }
 
     item { Spacer(Modifier.height(PaperDimens.Gap)) }
     item {
@@ -3608,6 +3726,12 @@ private fun LazyListScope.historyScreenItems(
     }
 
     item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item {
+        SecondaryButton("批量分享最近 5 套 PDF", enabled = !state.busy) {
+            scope.launch { state.shareRecentPdfs(5) }
+        }
+    }
+    item { Spacer(Modifier.height(PaperDimens.GapSmall)) }
     item { SectionLabel("01", "最近的卷子", "${state.savedPapers.size} 张 · 题目快照永久保留") }
 
     state.savedPapers.forEach { p ->

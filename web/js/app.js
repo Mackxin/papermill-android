@@ -28,8 +28,9 @@ import { applyRefWords, wordBankSize } from './gen/language.js';
 import { renderPaper, assemble, repaintQuestion, repaintAnswer, questionWidths } from './core/renderer.js';
 import { renderPages, applyZoom, printPaper, describe, printNodes } from './ui/paper.js';
 import { exportPdf, exportPngs } from './ui/export.js';
+import { exportBatchPdfs, downloadText, bankHealth, zipStore } from './ui/workbench.js';
 import { referenceSheet, practiceSheet } from './ui/sheets.js';
-import { DATA, loadCoreData, loadCurriculumFor, loadExamBank, curricUnits, CURRIC_META } from './data/store.js';
+import { DATA, loadCoreData, loadCurriculumFor, loadExamBank, useExamBankPack, curricUnits, CURRIC_META } from './data/store.js';
 import {
   openModal, closeModal, toast, confirmDialog, field, select, input, textarea, chips,
   stepper, slider,
@@ -67,6 +68,13 @@ const state = {
   editOriginAnswer: '',
   // 右侧面板里哪些大题展开了「版式」卡（下标 → true）。纯界面状态，不存盘
   openLayout: {},
+  // v0.31.0 工作台增强：常用出卷设置、打印预设、题目反馈、题库包
+  presets: [],
+  printPresets: [],
+  feedback: [],
+  bankPack: null,
+  // 最近一次「换一题」的前后对照；只留一条，避免 localStorage 越积越大
+  lastReroll: null,
 };
 
 // ------------------------------------------------------------------ 存储
@@ -83,6 +91,11 @@ function save() {
       zoomAuto: state.zoomAuto,
       pageCols: state.pageCols,
       tab: state.tab,
+      presets: state.presets,
+      printPresets: state.printPresets,
+      feedback: state.feedback,
+      bankPack: state.bankPack,
+      lastReroll: state.lastReroll,
     }));
   } catch (err) {
     console.warn('保存失败（可能超配额）', err);
@@ -102,6 +115,11 @@ function load() {
     state.zoom = data.zoom ?? 1;
     state.zoomAuto = data.zoomAuto ?? true;
     state.pageCols = data.pageCols ?? 'auto';
+    state.presets = data.presets ?? [];
+    state.printPresets = data.printPresets ?? [];
+    state.feedback = data.feedback ?? [];
+    state.bankPack = data.bankPack ?? null;
+    state.lastReroll = data.lastReroll ?? null;
     return true;
   } catch (err) {
     console.warn('读取本地数据失败', err);
@@ -224,6 +242,77 @@ const totalCount = (counts) => Object.values(counts ?? {}).reduce((a, b) => a + 
 
 /** 这张卷子到底出几题：专项卷看知识点，常规卷看题型配比 */
 const specTotal = (spec) => (pointsOf(spec).length ? pointTotal(spec) : totalCount(spec.counts));
+
+// ------------------------------------------------------------------ 常用设置 / 打印预设
+
+const cloneSpec = (spec) => JSON.parse(JSON.stringify(spec));
+
+const PRESET_KEYS = ['grade', 'subjects', 'subject', 'term', 'kind', 'tilt', 'difficulty', 'counts',
+  'countsLocked', 'points', 'pointCount', 'exam', 'examFamilies', 'examPer', 'columns', 'targetPages',
+  'autoFill', 'answerMode', 'margin', 'bodySize', 'lineGap', 'lineGapCustom', 'headerOneLine',
+  'showNameRow', 'footerText', 'footerSize', 'orientation'];
+
+const PRINT_KEYS = ['margin', 'bodySize', 'lineGap', 'lineGapCustom', 'columns', 'orientation',
+  'headerOneLine', 'showNameRow', 'footerText', 'footerSize', 'targetPages'];
+
+function pickKeys(obj, keys) {
+  const out = {};
+  keys.forEach((k) => { if (obj[k] !== undefined) out[k] = cloneSpec(obj[k]); });
+  return out;
+}
+
+function presetSummary(p) {
+  const s = p.spec ?? {};
+  return `${GradeProfiles.gradeLabel(s.grade ?? 3)} · ${(s.subjects ?? [s.subject] ?? []).map((x) => SUBJECT_LABEL[x]).filter(Boolean).join('+') || '全部'} · ${specTotal(s)} 题`;
+}
+
+function saveCurrentPreset() {
+  const spec = ensureSpec();
+  const name = (spec.title || presetSummary({ spec })).replace(/\s+/g, ' ').trim().slice(0, 32);
+  const preset = {
+    id: `u_${Date.now().toString(36)}`,
+    name,
+    summary: presetSummary({ spec }),
+    spec: pickKeys(spec, PRESET_KEYS),
+    createdAt: new Date().toISOString().slice(0, 10),
+  };
+  state.presets.unshift(preset);
+  state.presets = state.presets.slice(0, 12);
+  save();
+  render();
+  toast(`已存常用设置「${name}」`);
+}
+
+function applyPreset(preset) {
+  const spec = ensureSpec();
+  Object.assign(spec, pickKeys(preset.spec, PRESET_KEYS));
+  normalizeKind(spec);
+  save();
+  render();
+  toast(`已套用「${preset.name}」`);
+}
+
+function saveCurrentPrintPreset() {
+  const spec = ensureSpec();
+  const name = `${spec.orientation === 'LANDSCAPE' ? '横版' : '竖版'} ${spec.margin}pt · ${spec.bodySize}pt`;
+  state.printPresets.unshift({
+    id: `pr_${Date.now().toString(36)}`,
+    name,
+    values: pickKeys(spec, PRINT_KEYS),
+  });
+  state.printPresets = state.printPresets.slice(0, 8);
+  save();
+  render();
+  toast(`已存打印预设「${name}」`);
+}
+
+function applyPrintPreset(preset) {
+  const spec = ensureSpec();
+  Object.assign(spec, pickKeys(preset.values, PRINT_KEYS));
+  save();
+  render();
+  toast(`已套用打印预设「${preset.name}」`);
+}
 
 // ------------------------------------------------------------------ 出卷
 
@@ -466,6 +555,24 @@ function templateRow() {
     }, [h('b', { text: t.label }), h('span', { text: t.desc })]));
   });
   return wrap;
+}
+
+/** 常用设置：保存整套出卷参数；下次打开点一下就回到这套，不用从头勾。 */
+function presetCard() {
+  const wrap = h('div', { class: 'template-row' });
+  if (!state.presets.length) {
+    wrap.appendChild(h('p', { class: 'hint', text: '还没有保存过。调好年级、科目、难度和题量后点「保存当前设置」。' }));
+  }
+  state.presets.forEach((p) => {
+    wrap.appendChild(h('button', {
+      class: 'template-chip',
+      title: `保存于 ${p.createdAt ?? '早期版本'}`,
+      onclick: () => applyPreset(p),
+    }, [h('b', { text: p.name }), h('span', { text: p.summary })]));
+  });
+  return card('常用设置', wrap, h('div', { class: 'row' }, [
+    button('保存当前设置', 'ghost', saveCurrentPreset),
+  ]));
 }
 
 /** 这门课从几年级开始有 —— 科目置灰时用来解释「现在为什么选不了」 */
@@ -956,10 +1063,24 @@ function layoutCard() {
     },
   );
 
+  const printRow = h('div', { class: 'template-row' });
+  if (!state.printPresets.length) {
+    printRow.appendChild(h('p', { class: 'hint', text: '调好页边距 / 字号 / 栏数 / 纸张后可存成自己的打印预设。' }));
+  }
+  state.printPresets.forEach((p) => {
+    printRow.appendChild(h('button', {
+      class: 'template-chip', onclick: () => applyPrintPreset(p),
+    }, [h('b', { text: p.name })]));
+  });
+  printRow.appendChild(h('button', {
+    class: 'template-chip', onclick: saveCurrentPrintPreset,
+  }, [h('b', { text: '＋ 存当前版式' })]));
+
   return card('卷面定制',
     field('排版密度', densityChips),
     h('p', { class: 'hint', text: DENSITIES.find((d) => d.key === density)?.hint
       ?? '你自己调的参数。想回到某一档预设，点上面任意一档即可。' }),
+    field('打印预设', printRow),
     field('页边距', chips(MARGINS.map((m) => ({ value: m.key, label: `${m.label} ${m.key}pt` })), spec.margin ?? 40, (v) => {
       spec.margin = Number(v); save(); render();
     })),
@@ -1204,6 +1325,7 @@ function previewScreen() {
     },
     { label: '加一题', run: () => addQuestionDialog() },
     { label: '批改', run: () => gradingDialog() },
+    { label: '看换题对照', run: () => showLastReroll() },
     { label: '存进试卷库', run: () => saveToLibrary() },
   ];
 
@@ -1475,14 +1597,15 @@ function moveQuestion(hit, dir) {
  */
 function rerollQuestion(hit) {
   const q = hit.q;
-  const oldStem = q.stem;
+  if (q.locked) { toast('这道题已锁定：先点「解锁」才会参与换题'); return; }
+  const old = { uid: q.uid, no: q.no, stem: q.stem, answer: q.answer ?? '' };
   const seed = ((Date.now() ^ Math.imul(q.no + 1, 0x9e3779b1)) >>> 0);
   const fresh = rerollOne(q, state.spec, state.paper.questions, seed);
   if (!fresh) {
     toast('这一题换不出新的：题型没有生成器，或同题库里没有别的题了');
     return;
   }
-  if (fresh.stem === oldStem) {
+  if (fresh.stem === old.stem) {
     toast('换出来还是同一道，再点一次试试');
     return;
   }
@@ -1491,13 +1614,94 @@ function rerollQuestion(hit) {
   q.topic = fresh.topic ?? q.topic;
   if (fresh.figure !== undefined) q.figure = fresh.figure;
   if (fresh.srcType) q.srcType = fresh.srcType;
+  state.lastReroll = {
+    uid: q.uid,
+    no: q.no,
+    before: old,
+    after: { stem: q.stem, answer: q.answer ?? '' },
+    at: Date.now(),
+  };
   syncPaper();
   save();
   const res = repaintQuestion(state.result.pages, q.uid, q.stem);
   repaintAnswer(state.result.pages, q.uid, q.answer);
   stageCtx?.draw();
-  toast(res?.overflow ? '换好了：这道题偏长，字号缩到 70%' : '换好了，其它题和页数都没动');
+  toast(res?.overflow
+    ? '换好了：偏长，字号缩到 70%；可在「更多」看前后对照'
+    : '换好了，其它题和页数都没动；可在「更多」看前后对照');
 }
+
+/** 换一题的前后对照：只展示最近一次，确认保留或一键还原 */
+function showLastReroll() {
+  const item = state.lastReroll;
+  if (!item) { toast('还没有换过题'); return; }
+  const body = h('div', { class: 'compare-list' }, [
+    h('div', { class: 'compare-item' }, [h('b', { text: `第 ${item.no} 题 · 原题` }), h('p', { text: item.before.stem }), h('p', { class: 'hint', text: `答案：${item.before.answer}` })]),
+    h('div', { class: 'compare-item on' }, [h('b', { text: `第 ${item.no} 题 · 新题` }), h('p', { text: item.after.stem }), h('p', { class: 'hint', text: `答案：${item.after.answer}` })]),
+  ]);
+  openModal({
+    title: '换题前后对照',
+    body,
+    wide: true,
+    actions: [
+      { label: '关闭' },
+      {
+        label: '还原原题',
+        kind: 'ghost',
+        onClick: () => {
+          const hit = findQuestion(item.uid);
+          if (!hit) { toast('这道题已经不在当前卷子里了'); return; }
+          hit.q.stem = item.before.stem;
+          hit.q.answer = item.before.answer;
+          syncPaper();
+          save();
+          repaintQuestion(state.result.pages, item.uid, hit.q.stem);
+          repaintAnswer(state.result.pages, item.uid, hit.q.answer);
+          stageCtx?.draw();
+          toast('已还原成原题');
+        },
+      },
+    ],
+  });
+}
+
+/** 题目反馈：题号 + 题目 ID 都记下来，反馈时不用重新描述是哪道题 */
+function feedbackDialog(hit) {
+  const reasons = ['答案错', '有错字', '超纲', '题干不清', '其它'];
+  let reason = reasons[0];
+  let note = '';
+  const body = h('div', {}, [
+    h('p', { class: 'edit-quote', text: `${hit.q.no}. ${hit.q.stem}` }),
+    field('原因', chips(reasons.map((r) => ({ value: r, label: r })), reason, (v) => { reason = v; })),
+    field('备注', textarea('', (v) => { note = v; }, 3)),
+  ]);
+  openModal({
+    title: '反馈这道题',
+    body,
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      {
+        label: '记下来',
+        onClick: () => {
+          state.feedback.unshift({
+            id: `f_${Date.now().toString(36)}`,
+            uid: hit.q.uid ?? null,
+            no: hit.q.no,
+            reason,
+            note,
+            stem: hit.q.stem,
+            answer: hit.q.answer ?? '',
+            at: new Date().toISOString().slice(0, 10),
+          });
+          state.feedback = state.feedback.slice(0, 200);
+          save();
+          toast('已记下反馈，可在「更多 → 题目反馈」导出');
+        },
+      },
+    ],
+  });
+}
+
 
 function removeQuestion(hit) {
   const list = state.paper.sections[hit.si].questions;
@@ -1768,6 +1972,13 @@ function fillEditorPanel(panel) {
       }), '算式题改题干会自动重算'),
       h('div', { class: 'edit-actions' }, [
         button('↻ 换一题', 'ghost', () => rerollQuestion(hit)),
+        button(hit.q.locked ? '🔒 已锁定' : '🔓 锁定', 'ghost', () => {
+          hit.q.locked = !hit.q.locked;
+          save();
+          fillEditorPanel(panel);
+          toast(hit.q.locked ? '已锁定：换题会跳过这道' : '已解锁');
+        }),
+        button('⚑ 反馈', 'ghost', () => feedbackDialog(hit)),
         button('↑ 上移', 'ghost', () => moveQuestion(hit, -1)),
         button('↓ 下移', 'ghost', () => moveQuestion(hit, 1)),
         button('删除', 'ghost danger', () => removeQuestion(hit)),
@@ -2011,6 +2222,18 @@ function gradingDialog() {
     actions: [
       { label: '取消', kind: 'ghost' },
       {
+        label: '导出批改清单',
+        kind: 'ghost',
+        onClick: () => {
+          const lines = [`批改清单 · ${state.spec.title ?? '试卷'}`, `生成时间：${new Date().toLocaleString('zh-CN')}`, ''];
+          paper.questions.forEach((q) => {
+            lines.push(`${wrong.has(q) ? '✗' : '✓'} ${q.no}. ${q.stem}\n    答案：${q.answer ?? ''}`);
+          });
+          downloadText(lines.join('\n'), `批改清单-${Date.now().toString(36)}.txt`);
+          toast('已导出批改清单');
+        },
+      },
+      {
         label: '记进错题本',
         onClick: () => {
           if (!wrong.size) { toast('没有勾选任何题'); return; }
@@ -2117,12 +2340,77 @@ function mistakesScreen() {
   return wrap;
 }
 
+/** 批量导出：从试卷库里勾几套，打成一个 ZIP，每个文件是一套卷的 PDF。 */
+function batchExportDialog() {
+  if (!state.history.length) { toast('试卷库还是空的'); return; }
+  const picked = new Set(state.history.slice(0, 20).map((x) => x.id));
+  const opt = { dpi: 160 };
+  const body = h('div', {}, [
+    field('清晰度', chips([
+      { value: 120, label: '省纸 120dpi' },
+      { value: 160, label: '清晰 160dpi' },
+      { value: 200, label: '印刷 200dpi' },
+    ], opt.dpi, (v) => { opt.dpi = Number(v); })),
+    h('p', { class: 'hint', text: '一次最多勾 20 套；打包用 ZIP，不额外下载单个 PDF。' }),
+  ]);
+  state.history.slice(0, 20).forEach((item) => {
+    body.appendChild(h('label', { class: 'grading-row' }, [
+      h('input', {
+        type: 'checkbox', checked: picked.has(item.id),
+        onchange: (e) => { if (e.target.checked) picked.add(item.id); else picked.delete(item.id); },
+      }),
+      h('div', {}, [h('b', { text: item.title }), h('span', { text: `${item.count} 题 · ${item.pages} 页` })]),
+    ]));
+  });
+  openModal({
+    title: '批量导出试卷库',
+    body,
+    wide: true,
+    actions: [
+      { label: '取消', kind: 'ghost' },
+      {
+        label: '打包下载',
+        onClick: async () => {
+          const list = state.history.filter((x) => picked.has(x.id));
+          if (!list.length) { toast('一套都没勾'); return; }
+          closeModal();
+          const bar = h('div', { class: 'toast exporting', text: '正在打包…' });
+          document.body.appendChild(bar);
+          try {
+            const items = list.map((item, i) => {
+              bar.textContent = `正在准备 ${i + 1}/${list.length}：${item.title}`;
+              const paper = { spec: item.spec, sections: item.sections, questions: item.questions, createdAt: item.createdAt };
+              ensureUids(paper);
+              const result = renderPaper(assemble(item.spec, paper));
+              return { name: item.title || `试卷${i + 1}`, pages: result.pages };
+            });
+            // 让上面的进度文字先刷出来再开始重活
+            await new Promise((r) => setTimeout(r, 30));
+            await exportBatchPdfs(items, { dpi: opt.dpi });
+            toast(`已打包 ${items.length} 套卷`);
+          } catch (err) {
+            console.error(err);
+            toast(`批量导出失败：${err.message}`);
+          } finally {
+            bar.remove();
+          }
+        },
+      },
+    ],
+  });
+}
+
 function libraryScreen() {
   const wrap = h('div', { class: 'page' });
   wrap.appendChild(h('div', { class: 'page-head' }, [
     h('h1', { text: '试卷库' }),
     h('p', { class: 'hint', text: `本地保存了 ${state.history.length} 张卷子（存在这台设备的浏览器里）` }),
   ]));
+  if (state.history.length) {
+    wrap.appendChild(h('div', { class: 'row' }, [
+      button('批量导出 PDF（ZIP）', 'primary', () => batchExportDialog()),
+    ]));
+  }
   const list = h('div', { class: 'lib-list' });
   if (!state.history.length) list.appendChild(h('p', { class: 'hint', text: '还没有存过卷子。预览页点「存进试卷库」就会出现在这里。' }));
   state.history.forEach((item) => {
@@ -2503,6 +2791,118 @@ function previewSheet(item, kind) {
 
 // ------------------------------------------------------------------ 页面：更多
 
+function bankHealthCard() {
+  const rows = bankHealth(DATA);
+  const list = h('div', { class: 'health-list' });
+  rows.forEach((r) => {
+    list.appendChild(h('div', { class: `health-row ${r.level === '偏少' ? 'warn' : ''}` }, [
+      h('b', { text: r.name }),
+      h('span', { text: `${r.count.toLocaleString('zh-CN')} 道 · ${r.level}` }),
+      h('small', { text: r.note }),
+    ]));
+  });
+  return card('题库体检',
+    h('p', { class: 'hint', text: '这里只统计设备上真实存在的数据。偏少不是 bug：没有可靠题源时，宁可少出，也不编题凑数。' }),
+    list,
+  );
+}
+
+function bankPackCard() {
+  const file = h('input', {
+    type: 'file', accept: '.json,application/json', style: 'display:none',
+    onchange: async (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const data = JSON.parse(await f.text());
+        if (!Array.isArray(data.items) || !data.items.length) throw new Error('文件里没有 items 数组');
+        const pack = { name: f.name, count: data.items.length, at: new Date().toISOString().slice(0, 10), data };
+        state.bankPack = pack;
+        useExamBankPack(data);
+        save();
+        render();
+        toast(`已载入题库包：${data.items.length} 道（只存在这台设备）`);
+      } catch (err) {
+        toast(`题库包读不了：${err.message}`);
+      }
+    },
+  });
+  return card('题库增量更新',
+    h('p', { class: 'hint', text: state.bankPack
+      ? `当前题库包：${state.bankPack.name} · ${state.bankPack.count} 道 · ${state.bankPack.at}`
+      : '没有导入题库包时使用内置真题。导入后只影响这台设备的网页版；App 需要在「更多」里单独导入。' }),
+    h('div', { class: 'row' }, [
+      button('选择题库包 JSON', 'ghost', () => file.click()),
+      state.bankPack ? button('恢复内置题库', 'ghost danger', () => {
+        confirmDialog('恢复内置题库', '会清掉导入的题库包，回到程序内置真题。', () => {
+          state.bankPack = null;
+          save();
+          loadExamBank().then(() => render());
+        }, '恢复');
+      }) : null,
+    ]),
+    file,
+  );
+}
+
+function workbenchCard() {
+  const rows = h('div', { class: 'health-list' }, [
+    h('div', { class: 'health-row' }, [
+      h('b', { text: '常用设置' }),
+      h('span', { text: `${state.presets.length} 套` }),
+      h('small', { text: '出卷页 → 常用设置 → 保存当前设置' }),
+    ]),
+    h('div', { class: 'health-row' }, [
+      h('b', { text: '打印预设' }),
+      h('span', { text: `${state.printPresets.length} 套` }),
+      h('small', { text: '出卷页 → 卷面定制 → 存当前版式' }),
+    ]),
+    h('div', { class: 'health-row' }, [
+      h('b', { text: '换题对照' }),
+      h('span', { text: state.lastReroll ? `第 ${state.lastReroll.no} 题` : '暂无' }),
+      h('small', { text: '换一题后打开对照，可一键还原' }),
+    ]),
+  ]);
+  return card('工作台增强',
+    h('p', { class: 'hint', text: '把常用操作集中在这里。所有数据只存在这台设备，不联网。' }),
+    rows,
+    h('div', { class: 'row' }, [
+      button('看换题对照', 'ghost', () => showLastReroll()),
+      state.presets.length ? button('套用最近常用设置', 'ghost', () => applyPreset(state.presets[0])) : null,
+    ]),
+  );
+}
+
+function feedbackCard() {
+  const list = h('div', { class: 'health-list' });
+  if (!state.feedback.length) {
+    list.appendChild(h('p', { class: 'hint', text: '还没有反馈。编辑排版里选中一道题，点「⚑ 反馈」就能记下来。' }));
+  }
+  state.feedback.slice(0, 20).forEach((f) => {
+    list.appendChild(h('div', { class: 'health-row' }, [
+      h('b', { text: `${f.no}. ${f.reason}` }),
+      h('span', { text: f.uid ?? '无题号 ID' }),
+      h('small', { text: `${f.stem}${f.note ? ` · ${f.note}` : ''}` }),
+    ]));
+  });
+  return card('题目反馈',
+    h('p', { class: 'hint', text: `本地记了 ${state.feedback.length} 条；导出的是 JSON，不带任何联网上传。` }),
+    list,
+    h('div', { class: 'row' }, [
+      button('导出反馈', 'ghost', () => {
+        downloadText(JSON.stringify(state.feedback, null, 2), `试卷工坊-题目反馈-${Date.now().toString(36)}.json`);
+      }),
+      button('清空反馈', 'ghost danger', () => {
+        confirmDialog('清空反馈', '所有题目反馈都会被删除，无法恢复。', () => {
+          state.feedback = [];
+          save();
+          render();
+        }, '清空');
+      }),
+    ]),
+  );
+}
+
 function moreScreen() {
   const wrap = h('div', { class: 'page page-cards' });
   wrap.appendChild(h('div', { class: 'page-head' }, [
@@ -2528,6 +2928,11 @@ function moreScreen() {
     ].map((s) => h('div', { class: 'stat' }, [h('b', { text: String(s.v) }), h('span', { text: s.l })]))),
   ));
 
+  wrap.appendChild(bankHealthCard());
+  wrap.appendChild(workbenchCard());
+  wrap.appendChild(bankPackCard());
+  wrap.appendChild(feedbackCard());
+
   wrap.appendChild(card('打印帮助',
     h('ol', { class: 'help-list' }, [
       h('li', { text: '点「打印 / 存 PDF」→ 目标选「另存为 PDF」或直接选打印机。' }),
@@ -2546,11 +2951,14 @@ function moreScreen() {
     h('div', { class: 'row' }, [
       button('学生档案', 'ghost', () => { state.tab = 'students'; render(); }),
       button('清空本地数据', 'ghost danger', () => {
-        confirmDialog('清空本地数据', '会删掉试卷库、错题本、学生档案和自编题（设置会保留）。', () => {
+        confirmDialog('清空本地数据', '会删掉试卷库、错题本、学生档案、自编题和反馈；常用设置与打印预设会保留。', () => {
           state.history = [];
           state.mistakes = [];
           state.students = [];
           state.customSheets = [];
+          state.feedback = [];
+          state.bankPack = null;
+          state.lastReroll = null;
           save();
           render();
         }, '清空');
@@ -2629,7 +3037,7 @@ function render() {
       // 电脑端两列并排：左「出什么卷 + 题型」，右「自编题 + 卷面定制」；
       // 手机端 .create-cols 退化成块级，还是原来那样竖着堆。
       view.appendChild(h('div', { class: 'create-cols' }, [
-        h('div', { class: 'col' }, [paramCard(), examCard(), pointsCard(), typesCard()]),
+        h('div', { class: 'col' }, [presetCard(), paramCard(), examCard(), pointsCard(), typesCard()]),
         h('div', { class: 'col' }, [customCard(), layoutCard()]),
       ]));
       view.appendChild(h('div', { class: 'create-actions' }, [
@@ -2670,6 +3078,7 @@ async function boot() {
   }
   load();
   ensureSpec();
+  if (state.bankPack) useExamBankPack(state.bankPack);
   if (state.tab === 'preview') state.tab = 'create';
   // 支持 #preview / #sheets 这类深链：刷新后还停在原来的页面
   const hash = (location.hash || '').replace('#', '');
@@ -2692,6 +3101,7 @@ async function boot() {
 
 // 自检页 / 控制台调试用：拿到当前状态与渲染结果
 window.__papermill = state;
+window.__papermillTools = { zipStore, bankHealth };
 
 // 窗口尺寸变了（拖动窗口 / 转屏 / 收起侧栏）：预览页重新按宽度铺满纸面
 let resizeTimer = null;
