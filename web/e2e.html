@@ -2073,6 +2073,27 @@ await test('学习报告 · 批改趋势与 1/3/7 天复习卷', async () => {
   return '累计 2 次批改 · 平均正确率 83% · 复习卷可生成';
 });
 
+// 63 ---------------------------------------------------------------
+await test('题库包导入前校验 · 显示来源/条数/校验值，坏包不给过', async () => {
+  await freshApp();
+  const tools = D().defaultView.__papermillTools;
+  if (!tools?.examPackInfo) throw new Error('没有暴露题库包校验工具');
+  const pack = {
+    version: 2, source: '测试来源',
+    items: [{ q: '三年级口算练习题123', a: '8', t: 'FILL', s: 'MATH', g: 3, sec: '填空' }],
+  };
+  const info = tools.examPackInfo(pack);
+  if (info.count !== 1 || info.source !== '测试来源' || info.checksum.length !== 8) {
+    throw new Error(`预览信息不对：${JSON.stringify(info)}`);
+  }
+  let rejected = false;
+  try { tools.examPackInfo({ ...pack, checksum: '00000000' }); } catch { rejected = true; }
+  if (!rejected) throw new Error('校验值不对的包竟然通过了');
+  dock('更多');
+  await waitFor(() => qa('#view .btn').some((b) => T(b) === '选择题库包 JSON'), '题库包入口');
+  return `可用题 ${info.count} · 校验值 ${info.checksum} · 坏包被拒`;
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();

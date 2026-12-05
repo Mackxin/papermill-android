@@ -710,6 +710,9 @@ class AppState(private val rawContext: Context) {
         private set
     var bankPackCount by mutableStateOf(0)
         private set
+    /** v0.32.0：导入前先停在这里让用户看清来源 / 条数 / 校验值 */
+    var pendingBankPack by mutableStateOf<Pair<String, ExamBank.PackInfo>?>(null)
+        private set
     /** 最近一次换一题的前后对照；只留一条，够用且不占地方 */
     var lastReroll by mutableStateOf<Pair<GeneratedQuestion, GeneratedQuestion>?>(null)
         private set
@@ -3113,13 +3116,27 @@ class AppState(private val rawContext: Context) {
             ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         }
         if (raw.isNullOrBlank()) { toast = "题库包读取失败"; return }
-        val n = runCatching { ExamBank.importPack(ctx, raw) }
+        val info = runCatching { ExamBank.previewPack(raw) }
             .onFailure { toast = "题库包格式不对：${it.message}" }
             .getOrNull() ?: return
-        bankPackName = "导入的题库包"
+        // 只暂存，不落盘 —— 用户点「确认导入」才覆盖当前题库。
+        pendingBankPack = raw to info
+    }
+
+    fun confirmBankPack() {
+        val (raw, info) = pendingBankPack ?: return
+        val n = runCatching { ExamBank.importPack(ctx, raw) }
+            .onFailure { toast = "导入失败：${it.message}" }
+            .getOrNull() ?: return
+        bankPackName = info.source.takeIf { it != "未标注" } ?: "导入的题库包"
         bankPackCount = n
         saveSettings()
-        toast = "已载入题库包：$n 道"
+        pendingBankPack = null
+        toast = "已载入题库包：$n 道 · 校验值 ${info.checksum}"
+    }
+
+    fun cancelBankPack() {
+        pendingBankPack = null
     }
 
     fun clearBankPack() {

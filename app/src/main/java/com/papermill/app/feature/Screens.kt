@@ -658,6 +658,15 @@ fun PaperMillRoot(state: AppState) {
             )
         }
 
+        // v0.32.0 题库包导入预览：读文件后先停在这里，确认才覆盖当前题库
+        state.pendingBankPack?.let { (_, info) ->
+            BankPackPreviewDialog(
+                info = info,
+                onConfirm = { state.confirmBankPack() },
+                onCancel = { state.cancelBankPack() },
+            )
+        }
+
         // 加题选题型的面板（v0.18.2）。和批改面板一样挂在根节点 ——
         // 触发按钮在预览页的 LazyColumn 里，挂在那儿会随 item 滚出屏幕而销毁
         if (state.addingQuestion) {
@@ -3356,6 +3365,29 @@ private fun LazyListScope.moreScreenItems(
                 fontSize = PaperDimens.CaptionSp,
                 color = PaperColors.OnSurfaceVariant,
             )
+        }
+    }
+}
+
+/** v0.32.0：题库包导入前把来源、条数、校验值摊开给用户看，坏包不给「确认」。 */
+@Composable
+private fun BankPackPreviewDialog(
+    info: ExamBank.PackInfo,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Dialog(onDismissRequest = onCancel) {
+        CardSection(title = "确认导入题库包", hint = "确认后才会覆盖当前题库") {
+            Text("来源：${info.source}", fontSize = PaperDimens.BodySp, color = PaperColors.OnSurface)
+            Spacer(Modifier.height(6.dp))
+            Text("版本：${info.version}　可用题：${info.count} 道", fontSize = PaperDimens.CaptionSp, color = PaperColors.OnSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            Text("校验值：${info.checksum}", fontSize = PaperDimens.TinySp, color = PaperColors.OnSurfaceVariant)
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(PaperDimens.GapSmall)) {
+                SecondaryButton("取消", modifier = Modifier.weight(1f), onClick = onCancel)
+                PrimaryButton("确认导入", modifier = Modifier.weight(1.2f), onClick = onConfirm)
+            }
         }
     }
 }

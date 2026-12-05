@@ -123,19 +123,56 @@ object ExamBank {
         return out
     }
 
+    data class PackInfo(
+        val count: Int,
+        val version: String,
+        val source: String,
+        val checksum: String,
+    )
+
+    /** v0.32.0：导入前先看清楚包里有什么。校验值按 items 算，跟元数据无关。 */
+    fun previewPack(raw: String): PackInfo {
+        val root = runCatching { JSONObject(raw) }
+            .getOrElse { throw IllegalArgumentException("不是合法的 JSON") }
+        val arr = root.optJSONArray("items")
+            ?: throw IllegalArgumentException("包里没有 items 数组")
+        val parsed = parse(raw)
+        if (parsed.isEmpty()) throw IllegalArgumentException("题库包里没有可用题目")
+        val actual = checksum(arr.toString())
+        val declared = root.optString("checksum", "")
+        if (declared.isNotBlank() && !declared.equals(actual, ignoreCase = true)) {
+            throw IllegalArgumentException("校验值不对：包内容可能损坏或被改过")
+        }
+        return PackInfo(
+            count = parsed.size,
+            version = root.optString("version", "1"),
+            source = root.optString("source", "未标注"),
+            checksum = actual,
+        )
+    }
+
     /**
      * 导入题库包。格式与 assets/papers/questions.json 完全一致。
      * 先在内存里 parse 一遍，能解析才落盘 —— 坏包不能把原来的题库覆盖掉。
      */
     fun importPack(ctx: Context, raw: String): Int {
+        previewPack(raw)
         val parsed = parse(raw)
-        if (parsed.isEmpty()) throw IllegalArgumentException("题库包里没有可用题目")
         File(ctx.filesDir, OVERRIDE_PATH).writeText(raw)
         items = parsed
         ready = true
         failed = false
         started.set(true)
         return parsed.size
+    }
+
+    /** FNV-1a 32 位：只用来发现「文件坏了 / 包被换了」，不防恶意伪造。 */
+    private fun checksum(raw: String): String {
+        var h = 0x811c9dc5u
+        raw.forEach { ch ->
+            h = (h xor ch.code.toUInt()) * 0x01000193u
+        }
+        return h.toString(16).padStart(8, '0')
     }
 
     /** 恢复内置题库：删掉导入包并重置懒加载状态，下次点真题会重新读 assets。 */

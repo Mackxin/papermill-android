@@ -158,3 +158,31 @@ export function bankHealth(DATA) {
   });
   return rows;
 }
+
+/**
+ * v0.32.0 题库包预览 / 校验。
+ * 只用来发现「文件坏了 / 包被换了」，不防恶意伪造 —— 包里的题最终还要人工抽查。
+ */
+export function examPackInfo(pack) {
+  if (!pack || typeof pack !== 'object') throw new Error('不是合法的 JSON 对象');
+  if (!Array.isArray(pack.items) || !pack.items.length) throw new Error('包里没有 items 数组');
+  const usable = pack.items.filter((q) => q && typeof q.q === 'string' && q.q.trim().length >= 6);
+  if (!usable.length) throw new Error('题库包里没有可用题目');
+  const raw = JSON.stringify(pack.items);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i += 1) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  const checksum = h.toString(16).padStart(8, '0');
+  const declared = String(pack.checksum ?? '').trim();
+  if (declared && declared.toLowerCase() !== checksum) {
+    throw new Error('校验值不对：包内容可能损坏或被改过');
+  }
+  return {
+    count: usable.length,
+    version: String(pack.version ?? '1'),
+    source: String(pack.source ?? '未标注'),
+    checksum,
+  };
+}

@@ -28,7 +28,7 @@ import { applyRefWords, wordBankSize } from './gen/language.js';
 import { renderPaper, assemble, repaintQuestion, repaintAnswer, questionWidths } from './core/renderer.js';
 import { renderPages, applyZoom, printPaper, describe, printNodes } from './ui/paper.js';
 import { exportPdf, exportPngs } from './ui/export.js';
-import { exportBatchPdfs, downloadText, bankHealth, zipStore } from './ui/workbench.js';
+import { exportBatchPdfs, downloadText, bankHealth, zipStore, examPackInfo } from './ui/workbench.js';
 import { referenceSheet, practiceSheet } from './ui/sheets.js';
 import { DATA, loadCoreData, loadCurriculumFor, loadExamBank, useExamBankPack, curricUnits, CURRIC_META } from './data/store.js';
 import {
@@ -2915,13 +2915,17 @@ function bankPackCard() {
       if (!f) return;
       try {
         const data = JSON.parse(await f.text());
-        if (!Array.isArray(data.items) || !data.items.length) throw new Error('文件里没有 items 数组');
-        const pack = { name: f.name, count: data.items.length, at: new Date().toISOString().slice(0, 10), data };
-        state.bankPack = pack;
-        useExamBankPack(data);
-        save();
-        render();
-        toast(`已载入题库包：${data.items.length} 道（只存在这台设备）`);
+        const info = examPackInfo(data);
+        confirmDialog('确认导入题库包',
+          `来源：${info.source}\n版本：${info.version}\n可用题：${info.count} 道\n校验值：${info.checksum}\n\n确认后才会替换当前题库。`,
+          () => {
+            const pack = { name: f.name, count: info.count, at: new Date().toISOString().slice(0, 10), data };
+            state.bankPack = pack;
+            useExamBankPack(data);
+            save();
+            render();
+            toast(`已载入题库包：${info.count} 道 · 校验值 ${info.checksum}`);
+          }, '确认导入');
       } catch (err) {
         toast(`题库包读不了：${err.message}`);
       }
@@ -3317,7 +3321,7 @@ async function boot() {
 
 // 自检页 / 控制台调试用：拿到当前状态与渲染结果
 window.__papermill = state;
-window.__papermillTools = { zipStore, bankHealth, settingsPack, importSettingsPack };
+window.__papermillTools = { zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack };
 
 // 窗口尺寸变了（拖动窗口 / 转屏 / 收起侧栏）：预览页重新按宽度铺满纸面
 let resizeTimer = null;
