@@ -3351,6 +3351,9 @@ private fun LazyListScope.moreScreenItems(
 private fun ContentSummaryCard(bankSize: Int) {
     val entries = ContentCatalog.entries(bankSize)
     val (typeCount, sheetCount, wordCount) = ContentCatalog.headline(bankSize)
+    // v0.32.0：原来整份「内置内容」是一屏长文，先露 3 个关键数字 + 3 类明细。
+    var expanded by remember { mutableStateOf(false) }
+    val shown = if (expanded) entries else entries.take(3)
 
     CardSection(title = "内置内容", hint = "数字实时统计，随版本自动更新，不是写死的") {
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -3359,7 +3362,7 @@ private fun ContentSummaryCard(bankSize: Int) {
             HeadStat(wordCount, "内置字词音标", Modifier.weight(1f))
         }
         Spacer(Modifier.height(6.dp))
-        entries.forEachIndexed { i, e ->
+        shown.forEachIndexed { i, e ->
             if (i > 0) Divider()
             Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3379,6 +3382,12 @@ private fun ContentSummaryCard(bankSize: Int) {
                     color = PaperColors.OnSurfaceVariant,
                     lineHeight = 15.sp,
                 )
+            }
+        }
+        if (entries.size > 3) {
+            Spacer(Modifier.height(4.dp))
+            MiniAction(if (expanded) "收起明细" else "展开其余 ${entries.size - 3} 类") {
+                expanded = !expanded
             }
         }
     }
@@ -3848,15 +3857,19 @@ private fun StudentStrip(state: AppState, scope: CoroutineScope) {
         hint = "点名字 = 换到他的年级、学期和科目，并直接出卷",
     ) {
         if (state.students.isEmpty()) {
-            Text(
-                "先建一份学生档案：填姓名、年级、这学期是上册还是下册。" +
-                    "以后点一下名字，年级和学期自动就位，不用每次重选。",
-                fontSize = PaperDimens.CaptionSp,
-                color = PaperColors.OnSurfaceVariant,
-                lineHeight = 17.sp,
-            )
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton("＋ 添加学生") { state.screen = Screen.STUDENTS }
+            // v0.32.0：原来这里三行说明 + 一个整宽按钮，首屏被说明文字占掉。
+            // 一句说清用途，按钮缩到同一行；建过档案后仍显示胶囊列表。
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "建好姓名 / 年级 / 学期，点名字就能直接出卷。",
+                    fontSize = PaperDimens.CaptionSp,
+                    color = PaperColors.OnSurfaceVariant,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                MiniAction("添加学生") { state.screen = Screen.STUDENTS }
+            }
         } else {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
