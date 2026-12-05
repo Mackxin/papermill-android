@@ -248,6 +248,38 @@ main {
 
 .template-row::-webkit-scrollbar { display: none; }
 
+/* v0.32.0：首屏只露 3 张卡，其余用一个轻量按钮展开 */
+.template-more {
+  flex: 0 0 auto;
+  min-width: 108px;
+  border: 1px dashed var(--line);
+  background: var(--card);
+  color: var(--ink-2);
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* v0.32.0：折叠区仍在 DOM 里，只是首屏收起，界面更短 */
+.fold {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.fold > summary {
+  list-style: none;
+  cursor: pointer;
+  color: var(--brand);
+  font-size: 12px;
+  padding: 3px 0 5px;
+}
+
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: '▸ '; }
+.fold[open] > summary::before { content: '▾ '; }
+
 .template-chip {
   flex: 0 0 auto;
   width: 168px;
@@ -1115,7 +1147,11 @@ input[type="number"]::-webkit-inner-spin-button {
   bottom: 84px;
   display: flex;
   justify-content: center;
-  padding: 10px 0;
+  /* v0.32.0：做成一条明确的操作条，不再是一颗悬在内容上的按钮 */
+  margin: 12px -16px 0;
+  padding: 10px 16px 12px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
 }
 
 /* 出卷页的两列容器：手机端是普通块，电脑端才排两列（见文件末尾的桌面样式） */

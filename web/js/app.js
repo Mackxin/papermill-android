@@ -75,6 +75,12 @@ const state = {
   bankPack: null,
   // 最近一次「换一题」的前后对照；只留一条，避免 localStorage 越积越大
   lastReroll: null,
+  // v0.32.0 简洁模式：哪些折叠区展开过。纯界面状态，但跨刷新记住，免得每改一个参数都要重新展开
+  ui: {
+    templatesAll: false, preset: false, custom: false,
+    advanced: false, layout: false, stats: false, health: false,
+    workbench: false, bankPack: false, feedback: false, help: false, about: false,
+  },
 };
 
 // ------------------------------------------------------------------ 存储
@@ -96,6 +102,7 @@ function save() {
       feedback: state.feedback,
       bankPack: state.bankPack,
       lastReroll: state.lastReroll,
+      ui: state.ui,
     }));
   } catch (err) {
     console.warn('保存失败（可能超配额）', err);
@@ -120,6 +127,7 @@ function load() {
     state.feedback = data.feedback ?? [];
     state.bankPack = data.bankPack ?? null;
     state.lastReroll = data.lastReroll ?? null;
+    state.ui = { ...state.ui, ...(data.ui ?? {}) };
     return true;
   } catch (err) {
     console.warn('读取本地数据失败', err);
@@ -152,6 +160,23 @@ const card = (title, ...children) => h('section', { class: 'card' }, [
   title ? h('h2', { text: title }) : null,
   ...children,
 ]);
+
+/**
+ * 折叠区。v0.32.0 界面简化用：内容还留在页面里（自检、搜索、键盘都能找到），
+ * 但首屏只露出一行标题。展开状态存 state.ui，改一个参数后 render() 不会把它又合上。
+ */
+function fold(label, children, key) {
+  const box = h('details', { class: 'fold' }, [
+    h('summary', { text: label }),
+    ...children,
+  ]);
+  box.open = !!state.ui[key];
+  box.addEventListener('toggle', () => {
+    state.ui[key] = box.open;
+    save();
+  });
+  return box;
+}
 
 const row = (...children) => h('div', { class: 'row' }, children);
 
@@ -542,7 +567,10 @@ async function applyStudent(student, { build = false } = {}) {
 function templateRow() {
   const tpls = templatesFor(state.spec.grade, primarySubjects());
   const wrap = h('div', { class: 'template-row' });
-  tpls.forEach((t) => {
+  // v0.32.0：首屏只摆 3 个高频模板，其余收进「更多模板」。
+  // 不是删功能 —— 老用例和键盘搜索仍能按名字找到全部模板。
+  const shown = state.ui.templatesAll ? tpls : tpls.slice(0, 3);
+  shown.forEach((t) => {
     wrap.appendChild(h('button', {
       class: 'template-chip',
       onclick: () => {
@@ -554,6 +582,17 @@ function templateRow() {
       },
     }, [h('b', { text: t.label }), h('span', { text: t.desc })]));
   });
+  if (tpls.length > 3) {
+    wrap.appendChild(h('button', {
+      class: 'template-more',
+      text: state.ui.templatesAll ? '收起模板' : `更多模板（${tpls.length - 3}）`,
+      onclick: () => {
+        state.ui.templatesAll = !state.ui.templatesAll;
+        save();
+        render();
+      },
+    }));
+  }
   return wrap;
 }
 
@@ -561,7 +600,7 @@ function templateRow() {
 function presetCard() {
   const wrap = h('div', { class: 'template-row' });
   if (!state.presets.length) {
-    wrap.appendChild(h('p', { class: 'hint', text: '还没有保存过。调好年级、科目、难度和题量后点「保存当前设置」。' }));
+    wrap.appendChild(h('p', { class: 'hint', text: '调好年级、科目、难度和题量后点「保存当前设置」，下次一点就回来。' }));
   }
   state.presets.forEach((p) => {
     wrap.appendChild(h('button', {
@@ -570,9 +609,11 @@ function presetCard() {
       onclick: () => applyPreset(p),
     }, [h('b', { text: p.name }), h('span', { text: p.summary })]));
   });
-  return card('常用设置', wrap, h('div', { class: 'row' }, [
-    button('保存当前设置', 'ghost', saveCurrentPreset),
-  ]));
+  return card('常用设置', fold(
+    state.presets.length ? `${state.presets.length} 套常用设置` : '还没有保存过',
+    [wrap, h('div', { class: 'row' }, [button('保存当前设置', 'ghost', saveCurrentPreset)])],
+    'preset',
+  ));
 }
 
 /** 这门课从几年级开始有 —— 科目置灰时用来解释「现在为什么选不了」 */
@@ -721,7 +762,9 @@ function paramCard() {
     }));
   });
 
-  return card('出什么卷',
+  // v0.32.0：首屏只留年级 / 科目；学期、卷型、难度、倾向收进「高级设置」。
+  // 这些控件仍在 DOM 里（自检按文字点击、用户展开后照常用），只是不抢首屏。
+  const basic = [
     field('年级', select(gradeOpts, spec.grade, (v) => {
       spec.grade = Number(v);
       const keep = (spec.subjects ?? []).filter((s) => subjectAvailableFor(s, spec.grade));
@@ -734,6 +777,8 @@ function paramCard() {
       render();
     })),
     h('div', { class: 'field' }, [h('span', { text: '科目（可多选）' }), subjectChips]),
+  ];
+  const advanced = [
     // 学前没有课本、也没有课标单元，学期这一格点了不会改变任何东西 —— 不摆假开关
     spec.grade > 0 ? h('div', { class: 'field' }, [h('span', { text: '学期' }), termChips]) : null,
     h('div', { class: 'field' }, [h('span', { text: '卷型' }), kindChips]),
@@ -762,6 +807,10 @@ function paramCard() {
     spec.grade > 0
       ? h('p', { class: 'hint', text: '学期只影响真带上下册数据的课标单元；口算、字词这些按年级分段，选上/下册不会变少。' })
       : null,
+  ].filter(Boolean);
+  return card('出什么卷',
+    ...basic,
+    fold('高级设置（学期 / 卷型 / 难度 / 倾向）', advanced, 'advanced'),
   );
 }
 
@@ -1076,7 +1125,8 @@ function layoutCard() {
     class: 'template-chip', onclick: saveCurrentPrintPreset,
   }, [h('b', { text: '＋ 存当前版式' })]));
 
-  return card('卷面定制',
+  // v0.32.0：卷面参数一次收进折叠区。打印预设仍排在第一个，想存版式一点就到。
+  return card('卷面定制', fold('卷面参数（密度 / 预设 / 页边距 / 字号 / 页脚）', [
     field('排版密度', densityChips),
     h('p', { class: 'hint', text: DENSITIES.find((d) => d.key === density)?.hint
       ?? '你自己调的参数。想回到某一档预设，点上面任意一档即可。' }),
@@ -1138,7 +1188,7 @@ function layoutCard() {
       spec.orientation = v; save(); render();
     })),
     h('p', { class: 'hint', text: '页数上限是「最多印几页」：题多会整体缩小正文字号压进去，压不下就老实多印一页（印一张看不清的卷子更糟）。' }),
-  );
+  ], 'layout'));
 }
 
 function customCard() {
@@ -1175,7 +1225,11 @@ function customCard() {
       ]),
     ]));
   });
-  return card('自编题', list, button('＋ 新建自编题', 'ghost', () => editCustomSheet(null)));
+  return card('自编题', fold(
+    mine.length ? `${mine.length} 组自编题` : '还没有自编题',
+    [list, button('＋ 新建自编题', 'ghost', () => editCustomSheet(null))],
+    'custom',
+  ));
 }
 
 // ------------------------------------------------------------------ 页面：预览
@@ -2803,7 +2857,7 @@ function bankHealthCard() {
   });
   return card('题库体检',
     h('p', { class: 'hint', text: '这里只统计设备上真实存在的数据。偏少不是 bug：没有可靠题源时，宁可少出，也不编题凑数。' }),
-    list,
+    fold(`${rows.length} 类题库明细`, [list], 'health'),
   );
 }
 
@@ -2831,17 +2885,19 @@ function bankPackCard() {
     h('p', { class: 'hint', text: state.bankPack
       ? `当前题库包：${state.bankPack.name} · ${state.bankPack.count} 道 · ${state.bankPack.at}`
       : '没有导入题库包时使用内置真题。导入后只影响这台设备的网页版；App 需要在「更多」里单独导入。' }),
-    h('div', { class: 'row' }, [
-      button('选择题库包 JSON', 'ghost', () => file.click()),
-      state.bankPack ? button('恢复内置题库', 'ghost danger', () => {
-        confirmDialog('恢复内置题库', '会清掉导入的题库包，回到程序内置真题。', () => {
-          state.bankPack = null;
-          save();
-          loadExamBank().then(() => render());
-        }, '恢复');
-      }) : null,
-    ]),
-    file,
+    fold('导入 / 恢复', [
+      h('div', { class: 'row' }, [
+        button('选择题库包 JSON', 'ghost', () => file.click()),
+        state.bankPack ? button('恢复内置题库', 'ghost danger', () => {
+          confirmDialog('恢复内置题库', '会清掉导入的题库包，回到程序内置真题。', () => {
+            state.bankPack = null;
+            save();
+            loadExamBank().then(() => render());
+          }, '恢复');
+        }) : null,
+      ]),
+      file,
+    ], 'bankPack'),
   );
 }
 
@@ -2865,11 +2921,13 @@ function workbenchCard() {
   ]);
   return card('工作台增强',
     h('p', { class: 'hint', text: '把常用操作集中在这里。所有数据只存在这台设备，不联网。' }),
-    rows,
-    h('div', { class: 'row' }, [
-      button('看换题对照', 'ghost', () => showLastReroll()),
-      state.presets.length ? button('套用最近常用设置', 'ghost', () => applyPreset(state.presets[0])) : null,
-    ]),
+    fold('3 项工作台工具', [
+      rows,
+      h('div', { class: 'row' }, [
+        button('看换题对照', 'ghost', () => showLastReroll()),
+        state.presets.length ? button('套用最近常用设置', 'ghost', () => applyPreset(state.presets[0])) : null,
+      ]),
+    ], 'workbench'),
   );
 }
 
@@ -2887,19 +2945,21 @@ function feedbackCard() {
   });
   return card('题目反馈',
     h('p', { class: 'hint', text: `本地记了 ${state.feedback.length} 条；导出的是 JSON，不带任何联网上传。` }),
-    list,
-    h('div', { class: 'row' }, [
-      button('导出反馈', 'ghost', () => {
-        downloadText(JSON.stringify(state.feedback, null, 2), `试卷工坊-题目反馈-${Date.now().toString(36)}.json`);
-      }),
-      button('清空反馈', 'ghost danger', () => {
-        confirmDialog('清空反馈', '所有题目反馈都会被删除，无法恢复。', () => {
-          state.feedback = [];
-          save();
-          render();
-        }, '清空');
-      }),
-    ]),
+    fold(`反馈明细（${state.feedback.length} 条）`, [
+      list,
+      h('div', { class: 'row' }, [
+        button('导出反馈', 'ghost', () => {
+          downloadText(JSON.stringify(state.feedback, null, 2), `试卷工坊-题目反馈-${Date.now().toString(36)}.json`);
+        }),
+        button('清空反馈', 'ghost danger', () => {
+          confirmDialog('清空反馈', '所有题目反馈都会被删除，无法恢复。', () => {
+            state.feedback = [];
+            save();
+            render();
+          }, '清空');
+        }),
+      ]),
+    ], 'feedback'),
   );
 }
 
@@ -2912,20 +2972,24 @@ function moreScreen() {
 
   const stats = DATA.stats?.subjects ?? {};
   const curricTotal = Object.values(stats).reduce((a, s) => a + (s.questions ?? 0), 0);
+  const statList = [
+    { v: generatorCount, l: '出卷题型' },
+    { v: (DATA.bank?.length ?? 0), l: '自编题库（道）' },
+    { v: curricTotal, l: '课标题目（道）' },
+    { v: (DATA.science?.length ?? 0), l: '小学科学（道）' },
+    { v: DATA.content?.phonics?.all?.length ?? 0, l: '英语音标（个）' },
+    { v: DATA.content?.grammar?.points?.length ?? 0, l: '英语语法点' },
+    { v: DATA.content?.idioms?.length ?? 0, l: '成语（条）' },
+    { v: DATA.content?.poems?.length ?? 0, l: '古诗（首）' },
+    { v: (DATA.content?.textbook?.hanzi?.length ?? 0), l: '课本生字' },
+    { v: (DATA.content?.references?.length ?? 0) + (DATA.content?.practice?.length ?? 0), l: '可打印纸张' },
+  ];
+  const statNode = (s) => h('div', { class: 'stat' }, [h('b', { text: String(s.v) }), h('span', { text: s.l })]);
+  // v0.32.0：首屏 3 个关键数字，剩下 7 个收进折叠区 —— 不再一屏 10 块数字。
   wrap.appendChild(card('内置内容',
     h('p', { class: 'hint', text: '数字实时统计，随数据文件自动更新，不是写死的。' }),
-    h('div', { class: 'stat-grid' }, [
-      { v: generatorCount, l: '出卷题型' },
-      { v: (DATA.bank?.length ?? 0), l: '自编题库（道）' },
-      { v: curricTotal, l: '课标题目（道）' },
-      { v: (DATA.science?.length ?? 0), l: '小学科学（道）' },
-      { v: DATA.content?.phonics?.all?.length ?? 0, l: '英语音标（个）' },
-      { v: DATA.content?.grammar?.points?.length ?? 0, l: '英语语法点' },
-      { v: DATA.content?.idioms?.length ?? 0, l: '成语（条）' },
-      { v: DATA.content?.poems?.length ?? 0, l: '古诗（首）' },
-      { v: (DATA.content?.textbook?.hanzi?.length ?? 0), l: '课本生字' },
-      { v: (DATA.content?.references?.length ?? 0) + (DATA.content?.practice?.length ?? 0), l: '可打印纸张' },
-    ].map((s) => h('div', { class: 'stat' }, [h('b', { text: String(s.v) }), h('span', { text: s.l })]))),
+    h('div', { class: 'stat-grid' }, statList.slice(0, 3).map(statNode)),
+    fold(`另有 ${statList.length - 3} 项统计`, [h('div', { class: 'stat-grid' }, statList.slice(3).map(statNode))], 'stats'),
   ));
 
   wrap.appendChild(bankHealthCard());
@@ -2934,36 +2998,40 @@ function moreScreen() {
   wrap.appendChild(feedbackCard());
 
   wrap.appendChild(card('打印帮助',
-    h('ol', { class: 'help-list' }, [
-      h('li', { text: '点「打印 / 存 PDF」→ 目标选「另存为 PDF」或直接选打印机。' }),
-      h('li', { text: '缩放必须选「实际大小 / 100%」，不要用「适合页面」，否则 595pt 的纸会被再缩一次。' }),
-      h('li', { text: '纸张选 A4；横版卷子记得在打印对话框里也切横版。' }),
-      h('li', { text: '页边距选「无 / 默认」都行，本程序已经留了 40pt（约 14mm）的安全边距。' }),
-      h('li', { text: '想给孩子反复用：打印后套进透明文件袋，用白板笔写，擦了能重写。' }),
-    ]),
+    fold('5 条打印要点', [
+      h('ol', { class: 'help-list' }, [
+        h('li', { text: '点「打印 / 存 PDF」→ 目标选「另存为 PDF」或直接选打印机。' }),
+        h('li', { text: '缩放必须选「实际大小 / 100%」，不要用「适合页面」，否则 595pt 的纸会被再缩一次。' }),
+        h('li', { text: '纸张选 A4；横版卷子记得在打印对话框里也切横版。' }),
+        h('li', { text: '页边距选「无 / 默认」都行，本程序已经留了 40pt（约 14mm）的安全边距。' }),
+        h('li', { text: '想给孩子反复用：打印后套进透明文件袋，用白板笔写，擦了能重写。' }),
+      ]),
+    ], 'help'),
   ));
 
   wrap.appendChild(card('关于',
     h('p', { class: 'hint', text: '网页版与安卓 App 同一套出题与排版逻辑，数据存在这台设备的浏览器里，不上传任何内容。' }),
-    h('p', { class: 'hint', html: `课标题库来自 <a href="${CURRIC_META.source}" target="_blank" rel="noreferrer">cn-math-taxonomy</a>，许可 ${CURRIC_META.license}（署名—非商业性使用）；一旦商业化必须下线该数据与相关题型。` }),
-    h('p', { class: 'hint', text: '成语 / 古诗 / 音标 / 语法 / 生字词全部自编或取自语言事实，不收录任何教材原文。' }),
-    h('p', { class: 'hint', text: `词表来自 zx-study（MIT）：中文 ${wordBankSize().cn} 词、英语 ${wordBankSize().en} 词；古诗 ${DATA.content?.poems?.length ?? 0} 首；量词搭配 ${DATA.refs?.classifiers?.length ?? 0} 条、反义词 ${DATA.refs?.antonyms?.length ?? 0} 对（逐条核过，只留答案唯一的）。` }),
-    h('div', { class: 'row' }, [
-      button('学生档案', 'ghost', () => { state.tab = 'students'; render(); }),
-      button('清空本地数据', 'ghost danger', () => {
-        confirmDialog('清空本地数据', '会删掉试卷库、错题本、学生档案、自编题和反馈；常用设置与打印预设会保留。', () => {
-          state.history = [];
-          state.mistakes = [];
-          state.students = [];
-          state.customSheets = [];
-          state.feedback = [];
-          state.bankPack = null;
-          state.lastReroll = null;
-          save();
-          render();
-        }, '清空');
-      }),
-    ]),
+    fold('来源、许可与数据管理', [
+      h('p', { class: 'hint', html: `课标题库来自 <a href="${CURRIC_META.source}" target="_blank" rel="noreferrer">cn-math-taxonomy</a>，许可 ${CURRIC_META.license}（署名—非商业性使用）；一旦商业化必须下线该数据与相关题型。` }),
+      h('p', { class: 'hint', text: '成语 / 古诗 / 音标 / 语法 / 生字词全部自编或取自语言事实，不收录任何教材原文。' }),
+      h('p', { class: 'hint', text: `词表来自 zx-study（MIT）：中文 ${wordBankSize().cn} 词、英语 ${wordBankSize().en} 词；古诗 ${DATA.content?.poems?.length ?? 0} 首；量词搭配 ${DATA.refs?.classifiers?.length ?? 0} 条、反义词 ${DATA.refs?.antonyms?.length ?? 0} 对（逐条核过，只留答案唯一的）。` }),
+      h('div', { class: 'row' }, [
+        button('学生档案', 'ghost', () => { state.tab = 'students'; render(); }),
+        button('清空本地数据', 'ghost danger', () => {
+          confirmDialog('清空本地数据', '会删掉试卷库、错题本、学生档案、自编题和反馈；常用设置与打印预设会保留。', () => {
+            state.history = [];
+            state.mistakes = [];
+            state.students = [];
+            state.customSheets = [];
+            state.feedback = [];
+            state.bankPack = null;
+            state.lastReroll = null;
+            save();
+            render();
+          }, '清空');
+        }),
+      ]),
+    ], 'about'),
   ));
   return wrap;
 }

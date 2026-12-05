@@ -149,17 +149,26 @@ try {
 await sleep(400); // 让 boot 里那张垫底卷子排完
 
 // 1 ---------------------------------------------------------------
-await test('出卷页 · 题型 / 模板 / 卷面定制', () => {
+await test('出卷页 · 题型 / 模板 / 卷面定制', async () => {
   const types = qa('#view .type-item').length;
-  const tpls = qa('#view .template-chip').length;
+  // v0.32.0 简洁模式：首屏固定露 3 张，点「更多模板」才全展开。
+  const shown = qa('#view > .template-row .template-chip').length;
+  if (shown !== 3) throw new Error(`首屏模板应有 3 张，实际 ${shown} 张`);
+  const more = qa('#view .template-more')[0];
+  if (!more) throw new Error('没有「更多模板」按钮');
+  more.click();
+  await sleep(200);
+  const tpls = qa('#view > .template-row .template-chip').length;
+  // 模板是按年级 + 科目筛过的，低年级数学只出得来 7 个，不能写死 12
+  if (tpls < 5) throw new Error(`展开后快捷模板只有 ${tpls} 个`);
+  qa('#view .template-more')[0]?.click();
+  await sleep(200);
   const heads = qa('#view .card h2').map(T);
   const need = ['出什么卷', '卷面定制'];
   if (types < 10) throw new Error(`题型只有 ${types} 个`);
-  // 模板是按年级 + 科目筛过的，低年级数学只出得来 7 个，不能写死 12
-  if (tpls < 5) throw new Error(`快捷模板只有 ${tpls} 个`);
   const miss = need.filter((h) => !heads.some((x) => x.startsWith(h)));
   if (miss.length) throw new Error('缺卡片：' + miss.join('、'));
-  return `${types} 个题型 · ${tpls} 个模板 · ${heads.length} 张卡`;
+  return `${types} 个题型 · ${tpls} 个模板（首屏 3） · ${heads.length} 张卡`;
 });
 
 // 2 ---------------------------------------------------------------
