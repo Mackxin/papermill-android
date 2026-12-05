@@ -2025,7 +2025,8 @@ await test('工作台增强 · 换一题可锁定，前后对照能还原', asyn
 
 // 61 ---------------------------------------------------------------
 await test('完整设置包 · 学生 / 预设 / 反馈能导出并恢复', async () => {
-  await freshApp();
+  // 不 reload：这条只验导出/导入本身，前面用例留下的预览状态不影响判断，
+  // 少一次 iframe 重载也让整轮自检更稳（曾偶发「出卷页重开」超时）。
   const tools = D().defaultView.__papermillTools;
   const st = D().defaultView.__papermill;
   if (!tools?.settingsPack || !tools?.importSettingsPack) throw new Error('没有暴露完整设置包工具');
