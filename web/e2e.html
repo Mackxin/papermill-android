@@ -2023,6 +2023,31 @@ await test('工作台增强 · 换一题可锁定，前后对照能还原', asyn
   return '锁定后换题跳过这道题';
 });
 
+// 61 ---------------------------------------------------------------
+await test('完整设置包 · 学生 / 预设 / 反馈能导出并恢复', async () => {
+  await freshApp();
+  const tools = D().defaultView.__papermillTools;
+  const st = D().defaultView.__papermill;
+  if (!tools?.settingsPack || !tools?.importSettingsPack) throw new Error('没有暴露完整设置包工具');
+  st.students = [{ id: 's1', name: '小明', grade: 3, term: 1, subjects: ['MATH'], createdAt: 1 }];
+  st.presets = [{ name: '测试套', summary: '三年级数学', createdAt: 1 }];
+  st.feedback = [{ no: 1, uid: 'u1', reason: '题干错', note: '', stem: '1+1=', at: 1 }];
+  const pack = tools.settingsPack();
+  if (pack.version !== 2 || pack.students.length !== 1) throw new Error('导出包内容不全');
+  st.students = [];
+  st.presets = [];
+  st.feedback = [];
+  const file = new File([JSON.stringify(pack)], 'pack.json', { type: 'application/json' });
+  await tools.importSettingsPack(file);
+  await sleep(250);
+  if (st.students.length !== 1 || st.presets.length !== 1 || st.feedback.length !== 1) {
+    throw new Error(`恢复不全：学生 ${st.students.length} / 预设 ${st.presets.length} / 反馈 ${st.feedback.length}`);
+  }
+  dock('更多');
+  await waitFor(() => qa('#view .btn').some((b) => T(b) === '导出完整设置包'), '完整设置包按钮');
+  return '学生 / 预设 / 反馈各 1 项完整恢复';
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();

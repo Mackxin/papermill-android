@@ -75,6 +75,9 @@ const state = {
   bankPack: null,
   // 最近一次「换一题」的前后对照；只留一条，避免 localStorage 越积越大
   lastReroll: null,
+  // v0.32.0：批改摘要与每日一练记录，分别喂「学习报告」和「日历」
+  practiceLog: [],
+  dailyLog: [],
   // v0.32.0 简洁模式：哪些折叠区展开过。纯界面状态，但跨刷新记住，免得每改一个参数都要重新展开
   ui: {
     templatesAll: false, preset: false, custom: false,
@@ -102,6 +105,8 @@ function save() {
       feedback: state.feedback,
       bankPack: state.bankPack,
       lastReroll: state.lastReroll,
+      practiceLog: state.practiceLog,
+      dailyLog: state.dailyLog,
       ui: state.ui,
     }));
   } catch (err) {
@@ -127,6 +132,8 @@ function load() {
     state.feedback = data.feedback ?? [];
     state.bankPack = data.bankPack ?? null;
     state.lastReroll = data.lastReroll ?? null;
+    state.practiceLog = data.practiceLog ?? [];
+    state.dailyLog = data.dailyLog ?? [];
     state.ui = { ...state.ui, ...(data.ui ?? {}) };
     return true;
   } catch (err) {
@@ -2902,6 +2909,10 @@ function bankPackCard() {
 }
 
 function workbenchCard() {
+  const packFile = h('input', {
+    type: 'file', accept: '.json,application/json', style: 'display:none',
+    onchange: (e) => { importSettingsPack(e.target.files?.[0]); e.target.value = ''; },
+  });
   const rows = h('div', { class: 'health-list' }, [
     h('div', { class: 'health-row' }, [
       h('b', { text: '常用设置' }),
@@ -2921,12 +2932,20 @@ function workbenchCard() {
   ]);
   return card('工作台增强',
     h('p', { class: 'hint', text: '把常用操作集中在这里。所有数据只存在这台设备，不联网。' }),
-    fold('3 项工作台工具', [
+    fold('工作台工具 + 完整设置包', [
       rows,
       h('div', { class: 'row' }, [
         button('看换题对照', 'ghost', () => showLastReroll()),
         state.presets.length ? button('套用最近常用设置', 'ghost', () => applyPreset(state.presets[0])) : null,
       ]),
+      h('p', { class: 'hint', text: '完整设置包含学生、预设、自编题、反馈和题库包信息；换手机或清浏览器前导出，到了新设备再导入。' }),
+      h('div', { class: 'row' }, [
+        button('导出完整设置包', 'ghost', () => {
+          downloadText(JSON.stringify(settingsPack(), null, 2), `试卷工坊-设置包-${Date.now().toString(36)}.json`);
+        }),
+        button('导入完整设置包', 'ghost', () => packFile.click()),
+      ]),
+      packFile,
     ], 'workbench'),
   );
 }
@@ -2961,6 +2980,55 @@ function feedbackCard() {
       ]),
     ], 'feedback'),
   );
+}
+
+/**
+ * v0.32.0 完整设置包：网页端和 App 端同一个口径。
+ * v0.31.0 的备份只带试卷 + 错题，学生 / 预设 / 打印预设 / 自编题 / 反馈一换设备就没了。
+ * 这里整包导出 JSON；导入时只认认识的字段，坏文件不会把现有数据洗掉。
+ */
+function settingsPack() {
+  return {
+    app: '试卷工坊',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    spec: state.spec,
+    students: state.students,
+    customSheets: state.customSheets,
+    history: state.history,
+    mistakes: state.mistakes,
+    presets: state.presets,
+    printPresets: state.printPresets,
+    feedback: state.feedback,
+    bankPack: state.bankPack,
+    lastReroll: state.lastReroll,
+    practiceLog: state.practiceLog,
+    dailyLog: state.dailyLog,
+    ui: state.ui,
+  };
+}
+
+async function importSettingsPack(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (!data || typeof data !== 'object' || !data.spec) throw new Error('不是试卷工坊设置包');
+    ['students', 'customSheets', 'history', 'mistakes', 'presets', 'printPresets',
+      'feedback', 'practiceLog', 'dailyLog'].forEach((k) => {
+      if (Array.isArray(data[k])) state[k] = data[k];
+    });
+    state.spec = data.spec;
+    state.bankPack = data.bankPack ?? null;
+    state.lastReroll = data.lastReroll ?? null;
+    state.ui = { ...state.ui, ...(data.ui ?? {}) };
+    if (state.bankPack?.data) useExamBankPack(state.bankPack.data);
+    else loadExamBank();
+    save();
+    render();
+    toast('完整设置包已恢复');
+  } catch (err) {
+    toast(`设置包读不了：${err.message}`);
+  }
 }
 
 function moreScreen() {
@@ -3169,7 +3237,7 @@ async function boot() {
 
 // 自检页 / 控制台调试用：拿到当前状态与渲染结果
 window.__papermill = state;
-window.__papermillTools = { zipStore, bankHealth };
+window.__papermillTools = { zipStore, bankHealth, settingsPack, importSettingsPack };
 
 // 窗口尺寸变了（拖动窗口 / 转屏 / 收起侧栏）：预览页重新按宽度铺满纸面
 let resizeTimer = null;

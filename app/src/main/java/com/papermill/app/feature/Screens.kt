@@ -3712,7 +3712,7 @@ private fun LazyListScope.historyScreenItems(
     onImport: () -> Unit,
 ) {
     item {
-        CardSection(title = "备份", hint = "换手机 / 重装前先用它") {
+        CardSection(title = "完整设置包", hint = "试卷 + 错题 + 学生 + 自编题 + 预设，换手机/重装前导出") {
             Row(horizontalArrangement = Arrangement.spacedBy(PaperDimens.GapSmall)) {
                 SecondaryButton("分享备份", modifier = Modifier.weight(1f)) { state.shareBackup() }
                 SecondaryButton("从备份恢复", modifier = Modifier.weight(1f)) { onImport() }

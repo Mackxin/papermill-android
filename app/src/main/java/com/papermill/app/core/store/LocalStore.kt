@@ -591,16 +591,29 @@ object LocalStore {
 
     // -------------------------------------------------------------- 备份 / 恢复
 
+    /**
+     * v0.32.0：备份从 v1 的「试卷 + 错题」扩成完整设置包。
+     * 学生档案、自编题、偏好设置（含工作台预设 / 打印预设 / 反馈）都带进去。
+     * v1 老备份没有这些字段，导入时留空即可，继续兼容。
+     */
     fun exportAll(ctx: Context): String = JSONObject().apply {
-        put("version", 1)
+        put("version", 2)
         put("papers", read(ctx, FILE_PAPERS))
         put("mistakes", read(ctx, FILE_MISTAKES))
+        put("students", read(ctx, FILE_STUDENTS))
+        put("custom", read(ctx, FILE_CUSTOM))
+        put("settings", f(ctx, FILE_SETTINGS).takeIf { it.exists() }?.readText().orEmpty())
     }.toString(2)
 
     fun importAll(ctx: Context, text: String): Boolean = runCatching {
         val o = JSONObject(text)
-        write(ctx, FILE_PAPERS, o.getJSONArray("papers"))
-        write(ctx, FILE_MISTAKES, o.getJSONArray("mistakes"))
+        write(ctx, FILE_PAPERS, o.optJSONArray("papers") ?: JSONArray())
+        write(ctx, FILE_MISTAKES, o.optJSONArray("mistakes") ?: JSONArray())
+        // v2 新字段：老备份没有就当空，不覆盖现有数据；有则用备份里的空数组覆盖
+        if (o.has("students")) write(ctx, FILE_STUDENTS, o.optJSONArray("students") ?: JSONArray())
+        if (o.has("custom")) write(ctx, FILE_CUSTOM, o.optJSONArray("custom") ?: JSONArray())
+        val settings = o.optString("settings", "")
+        if (settings.isNotBlank()) f(ctx, FILE_SETTINGS).writeText(settings)
         true
     }.getOrDefault(false)
 

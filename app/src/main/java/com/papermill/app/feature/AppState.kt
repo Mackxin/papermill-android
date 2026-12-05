@@ -2847,7 +2847,11 @@ class AppState(private val rawContext: Context) {
             ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         }.getOrNull()
         toast = if (text != null && LocalStore.importAll(ctx, text)) {
-            refreshLists(); "备份已恢复"
+            // v0.32.0：备份里现在带偏好设置（预设 / 打印预设 / 反馈 / dock 布局），
+            // 必须重新套用一次，否则界面还停在导入前的状态，像「只恢复了一半」。
+            applySettings(LocalStore.loadSettings(ctx))
+            refreshLists()
+            "完整设置包已恢复"
         } else "备份文件读取失败或格式不对"
     }
 
