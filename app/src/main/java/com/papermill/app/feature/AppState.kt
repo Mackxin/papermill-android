@@ -148,6 +148,12 @@ data class PracticeLog(
     val title: String,
 )
 
+/** v0.32.0 每日一练：只记日期与种子，卷子本身仍由同种子现场重出 */
+data class DailyLog(
+    val date: String,
+    val seed: Long,
+)
+
 data class PaperPreset(
     val id: String,
     val name: String,
@@ -720,6 +726,8 @@ class AppState(private val rawContext: Context) {
     /** v0.32.0：批改摘要，喂「学习报告」；存在 workbenchJson 里，跟着完整设置包一起迁移 */
     var practiceLog by mutableStateOf(emptyList<PracticeLog>())
         private set
+    var dailyLog by mutableStateOf(emptyList<DailyLog>())
+        private set
 
     /** 生成复习卷时只从这一个 1/3/7 天桶里取题；null = 不过滤 */
     private var reviewBucket by mutableStateOf<String?>(null)
@@ -884,6 +892,9 @@ class AppState(private val rawContext: Context) {
                     .put("grade", l.grade).put("subject", l.subject).put("title", l.title))
             }
         })
+        put("dailyLog", JSONArray().apply {
+            dailyLog.forEach { d -> put(JSONObject().put("date", d.date).put("seed", d.seed)) }
+        })
     }.toString()
 
     private fun applyWorkbench(raw: String) {
@@ -952,6 +963,14 @@ class AppState(private val rawContext: Context) {
                 }
             }
             practiceLog = logs.take(200)
+            val days = ArrayList<DailyLog>()
+            o.optJSONArray("dailyLog")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val x = arr.optJSONObject(i) ?: continue
+                    days.add(DailyLog(x.optString("date"), x.optLong("seed")))
+                }
+            }
+            dailyLog = days.take(60)
         }
     }
 
@@ -2751,7 +2770,9 @@ class AppState(private val rawContext: Context) {
     }
 
     /** 每天一份不重样：以当天日期为种子，混合该年级 3 门主科 */
-    suspend fun generateDaily() {
+    suspend fun generateDaily(
+        dateStr: String = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date()),
+    ) {
         // 科学不算主科：混进来的话，一二年级的「每日一练」会变成 数+语+科学，
         // 把英语挤掉。想要科学就用「选个卷子」单独出。
         val picked = Subject.values()
@@ -2767,8 +2788,11 @@ class AppState(private val rawContext: Context) {
             .take(2).forEach { map[it] = 8 }
         if (QuestionType.KNOWLEDGE in types) map[QuestionType.KNOWLEDGE] = 6
         counts = map
-        titleOverride = "${GradeProfiles.gradeLabel(grade)} · 每日一练 · ${todayText()}"
-        generate(daySeed())
+        titleOverride = "${GradeProfiles.gradeLabel(grade)} · 每日一练 · $dateStr"
+        val seed = seedForDate(dateStr)
+        generate(seed)
+        dailyLog = (listOf(DailyLog(dateStr, seed)) + dailyLog.filter { it.date != dateStr }).take(60)
+        saveSettings()
     }
 
     // ---------------------------------------------------------------- 打印 / 导出
@@ -2941,6 +2965,8 @@ class AppState(private val rawContext: Context) {
         val wrong = practiceLog.sumOf { it.wrong }
         return total to if (total == 0) null else ((1f - wrong.toFloat() / total) * 100).roundToInt()
     }
+
+    fun dailyStreak(): Int = dailyLog.streak()
 
     /** 1/3/7 天复习桶：按错题距今天数分组，已标「掌握」的不再排。 */
     fun reviewBuckets(): List<Pair<String, List<MistakeItem>>> {
@@ -3342,9 +3368,25 @@ class AppState(private val rawContext: Context) {
     fun openPrintSettings() = PrintServiceProbe.openSettings(ctx)
 }
 
-private fun daySeed(): Long {
-    val sdf = SimpleDateFormat("yyyyMMdd", Locale.CHINA)
-    return sdf.format(Date()).toLongOrNull() ?: System.currentTimeMillis()
+private fun daySeed(): Long = seedForDate(SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date()))
+
+private fun seedForDate(dateStr: String): Long =
+    dateStr.replace("-", "").toLongOrNull() ?: System.currentTimeMillis()
+
+/** 连续天数：今天没做就从昨天往前数，避免一大早就把连续记录清零。 */
+private fun List<DailyLog>.streak(): Int {
+    val have = map { it.date }.toSet()
+    val cal = java.util.Calendar.getInstance(Locale.CHINA)
+    val key = {
+        SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(cal.time)
+    }
+    if (!have.contains(key())) cal.add(java.util.Calendar.DAY_OF_MONTH, -1)
+    var n = 0
+    while (have.contains(key())) {
+        n += 1
+        cal.add(java.util.Calendar.DAY_OF_MONTH, -1)
+    }
+    return n
 }
 
 private fun todayText(): String = SimpleDateFormat("M 月 d 日", Locale.CHINA).format(Date())

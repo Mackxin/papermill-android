@@ -2094,6 +2094,31 @@ await test('题库包导入前校验 · 显示来源/条数/校验值，坏包�
   return `可用题 ${info.count} · 校验值 ${info.checksum} · 坏包被拒`;
 });
 
+// 64 ---------------------------------------------------------------
+await test('每日一练日历 · 日期种子固定，点一天就出那天的卷', async () => {
+  await freshApp();
+  const tools = D().defaultView.__papermillTools;
+  const st = D().defaultView.__papermill;
+  if (tools.dailySeed('2026-12-05') !== tools.dailySeed('2026-12-05')) {
+    throw new Error('同一天种子不稳定');
+  }
+  if (tools.dailySeed('2026-12-05') === tools.dailySeed('2026-12-06')) {
+    throw new Error('不同天种子竟然相同');
+  }
+  const btn = qa('#view .student-pill').find((b) => T(b) === '每日一练');
+  if (!btn) throw new Error('出卷页没有「每日一练」入口');
+  btn.click();
+  await waitFor(() => st.tab === 'preview', '每日一练预览', 15000);
+  await sleep(250);
+  if (st.dailyLog.length !== 1) throw new Error(`每日一练没记进日历：${st.dailyLog.length}`);
+  dock('更多');
+  await waitFor(() => qa('#view .card h2').some((n) => T(n) === '每日一练日历'), '每日一练日历');
+  const chips = qa('#view .card').find((c) => T(c.querySelector('h2')) === '每日一练日历')
+    .querySelectorAll('.chip').length;
+  if (chips !== 14) throw new Error(`日历应有 14 天，实际 ${chips}`);
+  return '种子固定 · 今日已记 1 天 · 日历 14 天可补做';
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();

@@ -83,6 +83,9 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import com.papermill.app.core.design.PaperColors
 import com.papermill.app.core.design.PaperDimens
 import com.papermill.app.core.store.SavedPaper
@@ -3142,6 +3145,9 @@ private fun LazyListScope.moreScreenItems(
     }
 
     item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item { DailyCalendarCard(state, scope) }
+
+    item { Spacer(Modifier.height(PaperDimens.Gap)) }
     item {
         CardSection(title = "工作台增强", hint = "一键成卷 · 打印预设 · 换题对照 · 题目反馈") {
             if (state.presets.isEmpty()) {
@@ -3365,6 +3371,29 @@ private fun LazyListScope.moreScreenItems(
                 fontSize = PaperDimens.CaptionSp,
                 color = PaperColors.OnSurfaceVariant,
             )
+        }
+    }
+}
+
+/** v0.32.0：14 天日历，点哪天就用哪天的种子重出那天的每日一练。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DailyCalendarCard(state: AppState, scope: CoroutineScope) {
+    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+    val cal = Calendar.getInstance(Locale.CHINA)
+    val days = (0 until 14).map { i ->
+        val c = Calendar.getInstance(Locale.CHINA)
+        c.add(Calendar.DAY_OF_MONTH, -i)
+        fmt.format(c.time)
+    }
+    val have = state.dailyLog.map { it.date }.toSet()
+    CardSection(title = "每日一练日历", hint = "同一天同一张卷 · 连续 ${state.dailyStreak()} 天") {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            days.forEach { day ->
+                ChoiceChip(day.substring(5), have.contains(day)) {
+                    scope.launch { state.generateDaily(day) }
+                }
+            }
         }
     }
 }

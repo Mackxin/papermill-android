@@ -533,6 +533,9 @@ function studentStrip() {
   wrap.appendChild(h('button', {
     class: 'student-pill ghost', text: '＋ 学生', onclick: () => editStudent(null),
   }));
+  wrap.appendChild(h('button', {
+    class: 'student-pill ghost', text: '每日一练', onclick: () => generateDaily(),
+  }));
   return wrap;
 }
 
@@ -3025,6 +3028,69 @@ function feedbackCard() {
   );
 }
 
+/** v0.32.0 每日一练：同一个日期种子永远出同一张卷，记录只留日期不存整卷 */
+function todayDateStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function dailySeed(dateStr) {
+  let h = 2166136261;
+  for (let i = 0; i < dateStr.length; i += 1) {
+    h ^= dateStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+async function generateDaily(dateStr = todayDateStr()) {
+  const grade = state.spec?.grade ?? 3;
+  const subs = state.spec?.subjects?.length ? state.spec.subjects : ['MATH'];
+  const spec = defaultSpec(grade, subs, 'BALANCED', 'DAILY', state.spec?.term ?? 1);
+  const tpl = templatesFor(grade, subs)[0];
+  spec.counts = tpl ? { ...tpl.wanted } : { ORAL: 20 };
+  spec.seed = dailySeed(dateStr);
+  spec.title = '每日一练';
+  spec.subtitle = `${dateStr} · 按当天日期自动换题`;
+  state.spec = spec;
+  const built = await generatePaper(spec);
+  if (!built) return;
+  state.dailyLog = [{ date: dateStr, seed: spec.seed }, ...state.dailyLog.filter((d) => d.date !== dateStr)].slice(0, 60);
+  save();
+  openPreview();
+  toast(`已生成 ${dateStr} 的每日一练`);
+}
+
+function dailyStreak() {
+  const have = new Set(state.dailyLog.map((d) => d.date));
+  const d = new Date();
+  const key = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+  if (!have.has(key(d))) d.setDate(d.getDate() - 1);
+  let n = 0;
+  while (have.has(key(d))) { n += 1; d.setDate(d.getDate() - 1); }
+  return n;
+}
+
+function dailyCard() {
+  const days = [];
+  const today = new Date();
+  for (let i = 0; i < 14; i += 1) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    days.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+  }
+  const have = new Set(state.dailyLog.map((d) => d.date));
+  return card('每日一练日历',
+    h('p', { class: 'hint', text: `同一个日期同一张卷；连续 ${dailyStreak()} 天。点任意一天补做那天的题。` }),
+    h('div', { class: 'row wrap' }, days.map((day) => h('button', {
+      class: `chip${have.has(day) ? ' on' : ''}`,
+      text: day.slice(5),
+      title: have.has(day) ? `${day} 已生成过` : `${day} 点一下生成`,
+      onclick: () => generateDaily(day),
+    }))),
+  );
+}
+
 /** v0.32.0 学习报告：只统计本机真实批改记录，不画没有数据的趋势图 */
 function learningReportCard() {
   const logs = state.practiceLog ?? [];
@@ -3145,6 +3211,7 @@ function moreScreen() {
 
   wrap.appendChild(bankHealthCard());
   wrap.appendChild(learningReportCard());
+  wrap.appendChild(dailyCard());
   wrap.appendChild(workbenchCard());
   wrap.appendChild(bankPackCard());
   wrap.appendChild(feedbackCard());
@@ -3321,7 +3388,7 @@ async function boot() {
 
 // 自检页 / 控制台调试用：拿到当前状态与渲染结果
 window.__papermill = state;
-window.__papermillTools = { zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack };
+window.__papermillTools = { zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack, dailySeed };
 
 // 窗口尺寸变了（拖动窗口 / 转屏 / 收起侧栏）：预览页重新按宽度铺满纸面
 let resizeTimer = null;
