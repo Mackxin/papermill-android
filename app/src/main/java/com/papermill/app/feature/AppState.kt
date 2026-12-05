@@ -83,6 +83,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.Random
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** 用户自己选的本地 PDF（只读地活在 cacheDir 里，不打包、不上传） */
 data class LocalPdf(
@@ -137,6 +138,16 @@ data class GradingSession(
 )
 
 /** v0.31.0 工作台增强：一行常用设置（题型配比按枚举名存，读档时再还原）。 */
+/** v0.32.0 学习报告：一次批改只留一行摘要，全对也留，避免只记错题导致正确率虚高 */
+data class PracticeLog(
+    val date: String,
+    val total: Int,
+    val wrong: Int,
+    val grade: Int,
+    val subject: String,
+    val title: String,
+)
+
 data class PaperPreset(
     val id: String,
     val name: String,
@@ -703,6 +714,13 @@ class AppState(private val rawContext: Context) {
     var lastReroll by mutableStateOf<Pair<GeneratedQuestion, GeneratedQuestion>?>(null)
         private set
 
+    /** v0.32.0：批改摘要，喂「学习报告」；存在 workbenchJson 里，跟着完整设置包一起迁移 */
+    var practiceLog by mutableStateOf(emptyList<PracticeLog>())
+        private set
+
+    /** 生成复习卷时只从这一个 1/3/7 天桶里取题；null = 不过滤 */
+    private var reviewBucket by mutableStateOf<String?>(null)
+
     /** 打开一个页签；它被隐藏时退到「更多」，不会白屏 */
     fun isTabScreen(s: Screen): Boolean = dockTabs.any { it.screen == s }
 
@@ -856,6 +874,13 @@ class AppState(private val rawContext: Context) {
         })
         put("bankPackName", bankPackName)
         put("bankPackCount", bankPackCount)
+        put("practiceLog", JSONArray().apply {
+            practiceLog.forEach { l ->
+                put(JSONObject()
+                    .put("date", l.date).put("total", l.total).put("wrong", l.wrong)
+                    .put("grade", l.grade).put("subject", l.subject).put("title", l.title))
+            }
+        })
     }.toString()
 
     private fun applyWorkbench(raw: String) {
@@ -909,6 +934,21 @@ class AppState(private val rawContext: Context) {
             feedback = fs.take(200)
             bankPackName = o.optString("bankPackName", "")
             bankPackCount = o.optInt("bankPackCount", 0)
+            val logs = ArrayList<PracticeLog>()
+            o.optJSONArray("practiceLog")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val x = arr.optJSONObject(i) ?: continue
+                    logs.add(PracticeLog(
+                        date = x.optString("date"),
+                        total = x.optInt("total"),
+                        wrong = x.optInt("wrong"),
+                        grade = x.optInt("grade", 3),
+                        subject = x.optString("subject", "MATH"),
+                        title = x.optString("title", ""),
+                    ))
+                }
+            }
+            practiceLog = logs.take(200)
         }
     }
 
@@ -2201,7 +2241,10 @@ class AppState(private val rawContext: Context) {
     }
 
     suspend fun generateMistakePaper() {
-        val pool = mistakes.filter { it.mastery != "MASTERED" }
+        val bucketPool = reviewBucket?.let { name ->
+            reviewBuckets().firstOrNull { it.first == name }?.second ?: emptyList()
+        }
+        val pool = (bucketPool ?: mistakes.filter { it.mastery != "MASTERED" })
             .groupBy { it.topic }
             .flatMap { (_, list) -> list.take(3) }
             .take(40)
@@ -2817,8 +2860,23 @@ class AppState(private val rawContext: Context) {
     fun addWrongToMistakes() {
         val gp = paper ?: return
         val added = LocalStore.addMistakes(ctx, gp, savedPaperId, wrongNumbers)
+        // v0.32.0：全对也要留一条，否则学习报告只有错题数，算不出真实正确率。
+        val title = titleOverride?.takeIf { it.isNotBlank() }
+            ?: "${GradeProfiles.gradeLabel(grade)} · ${subject.label}"
+        practiceLog = (listOf(
+            PracticeLog(
+                date = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Date()),
+                total = gp.questions.size,
+                wrong = wrongNumbers.size,
+                grade = grade,
+                subject = subject.name,
+                title = title,
+            )
+        ) + practiceLog).take(200)
+        saveSettings()
         refreshLists()
-        toast = "已加入错题本：$added 道（重复的题只更新状态）"
+        toast = if (wrongNumbers.isEmpty()) "这份全对，已记进学习报告"
+        else "已加入错题本：$added 道（重复的题只更新状态）"
         wrongNumbers = emptySet()
     }
 
@@ -2870,6 +2928,44 @@ class AppState(private val rawContext: Context) {
                 Intent.createChooser(send, "发送备份").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
         }.onFailure { toast = "分享失败：${it.message}" }
+    }
+
+    // ---------------------------------------------------------------- v0.32.0 学习报告
+
+    /** 累计做了多少道、平均正确率；没批改过就返回 null，不画编造的趋势。 */
+    fun practiceAccuracy(): Pair<Int, Int?> {
+        val total = practiceLog.sumOf { it.total }
+        val wrong = practiceLog.sumOf { it.wrong }
+        return total to if (total == 0) null else ((1f - wrong.toFloat() / total) * 100).roundToInt()
+    }
+
+    /** 1/3/7 天复习桶：按错题距今天数分组，已标「掌握」的不再排。 */
+    fun reviewBuckets(): List<Pair<String, List<MistakeItem>>> {
+        val now = System.currentTimeMillis()
+        val day = 86_400_000L
+        val buckets = linkedMapOf(
+            "1 天" to ArrayList<MistakeItem>(),
+            "3 天" to ArrayList<MistakeItem>(),
+            "7 天" to ArrayList<MistakeItem>(),
+            "超过 7 天" to ArrayList<MistakeItem>(),
+        )
+        mistakes.filter { it.mastery != "MASTERED" }.forEach { m ->
+            val days = maxOf(0L, (now - m.wrongAt) / day)
+            val key = when {
+                days <= 1 -> "1 天"
+                days <= 3 -> "3 天"
+                days <= 7 -> "7 天"
+                else -> "超过 7 天"
+            }
+            buckets.getValue(key).add(m)
+        }
+        return buckets.map { it.key to it.value }
+    }
+
+    suspend fun generateReviewPaper(bucket: String) {
+        reviewBucket = bucket
+        generateMistakePaper()
+        reviewBucket = null
     }
 
     // ---------------------------------------------------------------- v0.31.0 工作台增强

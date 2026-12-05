@@ -2297,12 +2297,67 @@ function gradingDialog() {
       {
         label: '记进错题本',
         onClick: () => {
-          if (!wrong.size) { toast('没有勾选任何题'); return; }
+          recordPractice(paper.questions.length, wrong.size);
+          if (!wrong.size) {
+            save();
+            closeModal();
+            toast('这份全对，已记进学习报告');
+            return;
+          }
           addMistakes([...wrong]);
+          closeModal();
         },
       },
     ],
   });
+}
+
+/** 把一组题排成「错题重练」卷：错题本和复习计划共用这一条路，别各写一套 */
+function openMistakePaper(list, title = '错题重练') {
+  if (!list.length) { toast('这一类还没有错题'); return; }
+  state.spec = defaultSpec(state.spec?.grade ?? 3, primarySubjects(), 'BALANCED', 'DAILY', state.spec?.term ?? 1);
+  state.spec.isMistakePaper = true;
+  const questions = list.slice(0, 30).map((m, i) => ({
+    no: i + 1, type: m.type ?? 'CUSTOM', stem: m.stem, answer: m.answer, topic: m.topic, figure: null,
+  }));
+  const paper = {
+    spec: state.spec,
+    sections: [{
+      index: 1, title: `一、${title}（每题 5 分）`, name: title, points: 5,
+      type: 'CUSTOM', questions, columns: 1, answerLines: 2, instruction: '把上次做错的题再做一遍。', padWithLines: true,
+    }],
+    questions,
+    createdAt: Date.now(),
+  };
+  state.paper = paper;
+  ensureUids(paper);
+  state.result = renderPaper(assemble(state.spec, paper));
+  state.tab = 'preview';
+  render();
+}
+
+/** 每次点「记进错题本」都留一条摘要，哪怕全对 —— 学习报告要的是趋势，不只是错题数 */
+function recordPractice(total, wrong) {
+  const { grade, subject, title } = state.spec ?? {};
+  state.practiceLog.unshift({
+    date: new Date().toISOString().slice(0, 10),
+    total, wrong, grade, subject, title: title ?? '',
+  });
+  state.practiceLog = state.practiceLog.slice(0, 200);
+}
+
+/** 1/3/7 天复习：按错题距今的天数分桶，已标「会了」的不再排 */
+function reviewBuckets() {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const buckets = { '1 天': [], '3 天': [], '7 天': [], '超过 7 天': [] };
+  state.mistakes.filter((m) => !m.mastered).forEach((m) => {
+    const d = new Date(m.date ?? '');
+    const days = Number.isNaN(d.getTime()) ? 8 : Math.max(0, Math.floor((today - d) / 86400000));
+    const key = days <= 1 ? '1 天' : days <= 3 ? '3 天' : days <= 7 ? '7 天' : '超过 7 天';
+    buckets[key].push(m);
+  });
+  return buckets;
 }
 
 function addMistakes(list) {
@@ -2353,28 +2408,7 @@ function mistakesScreen() {
     h('p', { class: 'hint', text: `共 ${state.mistakes.length} 道 · 同一个题干只记一次` }),
   ]));
   wrap.appendChild(h('div', { class: 'row' }, [
-    button('用错题出卷', '', async () => {
-      if (!state.mistakes.length) { toast('错题本是空的'); return; }
-      state.spec = defaultSpec(state.spec?.grade ?? 3, primarySubjects(), 'BALANCED', 'DAILY', state.spec?.term ?? 1);
-      state.spec.isMistakePaper = true;
-      const questions = state.mistakes.slice(0, 30).map((m, i) => ({
-        no: i + 1, type: m.type ?? 'CUSTOM', stem: m.stem, answer: m.answer, topic: m.topic, figure: null,
-      }));
-      const paper = {
-        spec: state.spec,
-        sections: [{
-          index: 1, title: '一、错题重练（每题 5 分）', name: '错题重练', points: 5,
-          type: 'CUSTOM', questions, columns: 1, answerLines: 2, instruction: '把上次做错的题再做一遍。', padWithLines: true,
-        }],
-        questions,
-        createdAt: Date.now(),
-      };
-      state.paper = paper;
-      ensureUids(paper);
-      state.result = renderPaper(assemble(state.spec, paper));
-      state.tab = 'preview';
-      render();
-    }),
+    button('用错题出卷', '', () => openMistakePaper(state.mistakes)),
     button('清空错题本', 'ghost danger', () => {
       confirmDialog('清空错题本', '所有错题记录都会被删除，无法恢复。', () => {
         state.mistakes = [];
@@ -2389,7 +2423,12 @@ function mistakesScreen() {
     list.appendChild(h('div', { class: 'mistake-item' }, [
       h('b', { text: m.stem }),
       h('span', { class: 'answer', text: `答案：${m.answer}` }),
-      h('span', { class: 'meta', text: `${m.date}　${m.topic || ''}` }),
+      h('span', { class: 'meta', text: `${m.date}　${m.topic || ''}${m.mastered ? '　已掌握' : ''}` }),
+      button(m.mastered ? '再练' : '会了', 'ghost', () => {
+        m.mastered = !m.mastered;
+        save();
+        render();
+      }),
       button('删', 'ghost danger', () => {
         state.mistakes = state.mistakes.filter((x) => x.hash !== m.hash);
         save();
@@ -2982,6 +3021,46 @@ function feedbackCard() {
   );
 }
 
+/** v0.32.0 学习报告：只统计本机真实批改记录，不画没有数据的趋势图 */
+function learningReportCard() {
+  const logs = state.practiceLog ?? [];
+  const totalDone = logs.reduce((a, l) => a + (l.total || 0), 0);
+  const totalWrong = logs.reduce((a, l) => a + (l.wrong || 0), 0);
+  const acc = totalDone ? Math.round((1 - totalWrong / totalDone) * 100) : null;
+  const recent = logs.slice(0, 5);
+  const buckets = reviewBuckets();
+  const dueCount = Object.values(buckets).reduce((a, list) => a + list.length, 0);
+
+  const lines = h('div', { class: 'health-list' }, [
+    h('div', { class: 'health-row' }, [
+      h('b', { text: '累计批改' }),
+      h('span', { text: `${logs.length} 次 · ${totalDone} 道` }),
+      h('small', { text: acc == null ? '还没有批改记录' : `平均正确率 ${acc}%` }),
+    ]),
+    ...recent.map((l) => h('div', { class: 'health-row' }, [
+      h('b', { text: l.date }),
+      h('span', { text: `正确率 ${l.total ? Math.round((1 - l.wrong / l.total) * 100) : 0}%` }),
+      h('small', { text: `${l.wrong}/${l.total} 错 · ${l.title || '未命名试卷'}` }),
+    ])),
+  ]);
+  const review = h('div', { class: 'health-list' }, Object.entries(buckets).map(([label, list]) =>
+    h('div', { class: 'health-row' }, [
+      h('b', { text: label }),
+      h('span', { text: `${list.length} 道` }),
+      h('small', { text: list.length ? '点右边生成这一类复习卷' : '这一类没有待复习错题' }),
+    ])));
+
+  return card('学习报告与复习计划',
+    h('p', { class: 'hint', text: '批改时点「记进错题本」就会留一条摘要；全对也会记。没有记录时不编造正确率。' }),
+    fold('批改趋势', [lines], 'reportTrend'),
+    fold(`1/3/7 天复习（${dueCount} 道待练）`, [
+      review,
+      h('div', { class: 'row' }, Object.entries(buckets).map(([label, list]) =>
+        button(`${label}复习卷`, 'ghost', () => openMistakePaper(list, `${label}复习`)))),
+    ], 'reportPlan'),
+  );
+}
+
 /**
  * v0.32.0 完整设置包：网页端和 App 端同一个口径。
  * v0.31.0 的备份只带试卷 + 错题，学生 / 预设 / 打印预设 / 自编题 / 反馈一换设备就没了。
@@ -3061,6 +3140,7 @@ function moreScreen() {
   ));
 
   wrap.appendChild(bankHealthCard());
+  wrap.appendChild(learningReportCard());
   wrap.appendChild(workbenchCard());
   wrap.appendChild(bankPackCard());
   wrap.appendChild(feedbackCard());

@@ -3115,6 +3115,25 @@ private fun LazyListScope.moreScreenItems(
 
     item { Spacer(Modifier.height(PaperDimens.Gap)) }
     item {
+        val (done, acc) = state.practiceAccuracy()
+        CardSection(title = "学习报告与复习计划", hint = "批改摘要只存本机，全对也会记") {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                HeadStat("${state.practiceLog.size}", "批改次数", Modifier.weight(1f))
+                HeadStat("$done", "做过题数", Modifier.weight(1f))
+                HeadStat(acc?.let { "$it%" } ?: "—", "平均正确率", Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(6.dp))
+            state.reviewBuckets().forEach { (label, list) ->
+                Divider()
+                ListRow(label, "${list.size} 道 · 点一下生成复习卷") {
+                    scope.launch { state.generateReviewPaper(label) }
+                }
+            }
+        }
+    }
+
+    item { Spacer(Modifier.height(PaperDimens.Gap)) }
+    item {
         CardSection(title = "工作台增强", hint = "一键成卷 · 打印预设 · 换题对照 · 题目反馈") {
             if (state.presets.isEmpty()) {
                 Text(

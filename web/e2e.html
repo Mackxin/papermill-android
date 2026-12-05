@@ -2048,6 +2048,31 @@ await test('完整设置包 · 学生 / 预设 / 反馈能导出并恢复', asyn
   return '学生 / 预设 / 反馈各 1 项完整恢复';
 });
 
+// 62 ---------------------------------------------------------------
+await test('学习报告 · 批改趋势与 1/3/7 天复习卷', async () => {
+  await freshApp();
+  const st = D().defaultView.__papermill;
+  st.practiceLog = [
+    { date: '2026-12-05', total: 20, wrong: 5, title: '三年级数学' },
+    { date: '2026-12-04', total: 10, wrong: 0, title: '口算' },
+  ];
+  st.mistakes = [{
+    hash: 'h1', stem: '8＋7＝', answer: '15', topic: '20以内进位加法',
+    type: 'ORAL', grade: 3, subject: 'MATH', date: '2026-11-01',
+  }];
+  dock('更多');
+  await waitFor(() => qa('#view .card h2').some((n) => T(n) === '学习报告与复习计划'), '学习报告卡片');
+  const text = T(q('#view'));
+  if (!/平均正确率 83%/.test(text)) throw new Error(`正确率算错：${text.slice(0, 160)}`);
+  if (!/1\/3\/7 天复习/.test(text)) throw new Error('没有 1/3/7 天复习计划');
+  const review = [...qa('#view .btn')].find((b) => T(b) === '超过 7 天复习卷');
+  if (!review) throw new Error('没有「超过 7 天复习卷」按钮');
+  review.click();
+  await sleep(300);
+  if (st.tab !== 'preview') throw new Error(`复习卷没有进预览页：${st.tab}`);
+  return '累计 2 次批改 · 平均正确率 83% · 复习卷可生成';
+});
+
 // ---------------------------------------------------------------- 收尾
 
 paint();
