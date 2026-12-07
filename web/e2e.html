@@ -1880,7 +1880,9 @@ await test('配比锁定 · 手调「口算 3 道」后切倾向不再冲掉，�
   if (!locked.countsLocked) throw new Error('手调题量后没锁定');
   const kept = { ...locked.counts };
   // 切倾向
-  const tilt = qa('#view .card')[0].querySelectorAll('.chip');
+  const tiltCard = qa('#view .card').find((c) => [...c.querySelectorAll('.chip')].some((x) => /偏多|均衡/.test(T(x))));
+  if (!tiltCard) throw new Error('没找到题型倾向卡片');
+  const tilt = tiltCard.querySelectorAll('.chip');
   const tiltChip = [...tilt].find((c) => ['轻松', '偏多', '均衡', '平均'].some((k) => T(c).includes(k)) && !c.classList.contains('on'));
   if (tiltChip) {
     tiltChip.click();
@@ -2226,6 +2228,60 @@ await test('思维类 · 从出卷页勾数独能真的出题并排版', async (
   if (!/·/.test(r.text)) throw new Error('数独空格没印出来');
   if (r.n < 1) throw new Error('没排出页面');
   return `${r.n} 页 · 数独题正常排版`;
+});
+
+// 70 ---------------------------------------------------------------
+await test('随机一张纸 · 连点三次都只印一页、种子和题目都变、纸面铺满', async () => {
+  await freshApp();
+  const signatures = [];
+  for (let i = 0; i < 3; i += 1) {
+    const card = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
+    if (!card) throw new Error('出卷页没有「随机一张纸」');
+    const btn = card.querySelector('.btn.primary');
+    if (!btn) throw new Error('随机卡片没有换一张按钮');
+    btn.click();
+    await waitFor(() => qa('#view .paper-stage .paper-page').length > 0, '随机卷排出来');
+    await sleep(260);
+    const r = collect();
+    const st = D().defaultView.__papermill;
+    if (r.n !== 1) throw new Error(`印了 ${r.n} 页，不是一张纸`);
+    if (!st.randomMode) throw new Error('预览页没进入随机模式');
+    const fill = st.result.fillRatios[st.result.contentPageCount - 1];
+    if (fill < 0.88) throw new Error(`正文只铺了 ${Math.round(fill * 100)}%`);
+    if (r.text.length < 120) throw new Error('纸上题目太少');
+    signatures.push(`${st.spec.seed}|${r.text.slice(0, 160)}`);
+    goCreate();
+    await waitFor(() => q('#view .create-actions'), '回到出卷页');
+    await sleep(120);
+  }
+  if (new Set(signatures).size !== 3) throw new Error('连点三次出现了重复的卷子');
+  return '3 次都 1 页 · 种子和题目都不同 · 铺满 ≥88%';
+});
+
+// 71 ---------------------------------------------------------------
+await test('随机一张纸 · 限定语文后只出语文题，仍是一页', async () => {
+  await freshApp();
+  const card = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
+  const chip = [...card.querySelectorAll('.chip')].find((x) => T(x) === '语文');
+  if (!chip) throw new Error('随机卡片没有语文科目');
+  chip.click();
+  await sleep(180);
+  const card2 = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
+  const btn = [...card2.querySelectorAll('.btn')].find((x) => T(x).startsWith('换一张'));
+  if (!btn || !T(btn).includes('语文')) throw new Error(`按钮没有带上科目：${T(btn)}`);
+  btn.click();
+  await waitFor(() => qa('#view .paper-stage .paper-page').length > 0, '语文随机卷');
+  await sleep(260);
+  const r = collect();
+  const st = D().defaultView.__papermill;
+  if (r.n !== 1) throw new Error(`限定科目后印了 ${r.n} 页`);
+  if ((st.randomSubjects ?? []).join() !== 'CHINESE') throw new Error('科目限制没生效');
+  const types = Object.keys(st.spec.counts ?? {});
+  if (!types.length || types.some((t) => !/PINYIN|HANZI|DICTATION|IDIOM|POEM|THEME|TEXTBOOK|KNOWLEDGE|CLASSIFIER|ANTONYM/.test(t))) {
+    throw new Error(`混进了别的科目题型：${types.join(',')}`);
+  }
+  if (!r.text.includes('随机一张纸')) throw new Error('卷头没印随机一张纸');
+  return `语文 ${types.length} 类题 · 1 页 · ${st.paper.questions.length} 道`;
 });
 
 // ---------------------------------------------------------------- 收尾

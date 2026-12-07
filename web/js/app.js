@@ -79,6 +79,10 @@ const state = {
   // v0.32.0：批改摘要与每日一练记录，分别喂「学习报告」和「日历」
   practiceLog: [],
   dailyLog: [],
+  // v0.34.0 随机一张纸：空数组 = 不限科目；每次点「换一张」都换一颗新种子
+  randomSubjects: [],
+  randomMode: false,
+  lastRandomSeed: 0,
   // v0.32.0 简洁模式：哪些折叠区展开过。纯界面状态，但跨刷新记住，免得每改一个参数都要重新展开
   ui: {
     templatesAll: false, preset: false, custom: false,
@@ -108,6 +112,9 @@ function save() {
       lastReroll: state.lastReroll,
       practiceLog: state.practiceLog,
       dailyLog: state.dailyLog,
+      randomSubjects: state.randomSubjects,
+      randomMode: state.randomMode,
+      lastRandomSeed: state.lastRandomSeed,
       ui: state.ui,
     }));
   } catch (err) {
@@ -135,6 +142,9 @@ function load() {
     state.lastReroll = data.lastReroll ?? null;
     state.practiceLog = data.practiceLog ?? [];
     state.dailyLog = data.dailyLog ?? [];
+    state.randomSubjects = Array.isArray(data.randomSubjects) ? data.randomSubjects : [];
+    state.randomMode = !!data.randomMode;
+    state.lastRandomSeed = data.lastRandomSeed ?? 0;
     state.ui = { ...state.ui, ...(data.ui ?? {}) };
     return true;
   } catch (err) {
@@ -467,6 +477,7 @@ async function generatePaper(spec = ensureSpec()) {
     state.paper = paper;
     state.result = renderPaper(buildDoc());
     state.previewKind = 'paper';
+    state.randomMode = false;
     // 换了一张卷：上一张卷里展开的是哪个大题跟这一张没关系
     state.openLayout = {};
     history.lastSpec = spec;
@@ -480,6 +491,157 @@ async function generatePaper(spec = ensureSpec()) {
     toast(`出卷失败：${e?.message ?? e}。换个科目或题型再试一次`);
     return null;
   }
+}
+
+// ------------------------------------------------------------------ 随机一张纸（v0.34.0）
+//
+// 用户要的四件事：只印一张纸、纸上不留空白、连点连换、科目可限可不限。
+// 「一张纸」靠 answerMode=NONE + targetPages=1 双保险；
+// 「不留空白」交给排版器原有的自动撑满（答题线 → 行距，目标 96%），
+// 这里只负责把题量试到「一页 + 不缩字」，避免在排版器里再开一条分叉。
+const RANDOM_FILL_OK = 0.9;
+const RANDOM_SCALE_OK = 0.94;
+
+function randomSubjectList() {
+  const grade = ensureSpec().grade;
+  const available = SUBJECT_ALL.filter((s) => subjectAvailableFor(s, grade));
+  const picked = (state.randomSubjects ?? []).filter((s) => available.includes(s));
+  return picked.length ? picked : available;
+}
+
+function nextRandomSeed() {
+  let seed = Math.floor(Math.random() * 2147483646) + 1;
+  if (seed === state.lastRandomSeed) seed = (seed % 2147483646) + 1;
+  state.lastRandomSeed = seed;
+  return seed;
+}
+
+function randomBaseSpec(seed, subjects) {
+  const spec = ensureSpec();
+  const base = defaultSpec(spec.grade, subjects, 'BALANCED', 'ALL', spec.term ?? TERM.FIRST);
+  return {
+    ...base,
+    seed,
+    points: [],
+    pointCount: 20,
+    exam: false,
+    examFamilies: [],
+    examPer: 0,
+    countsLocked: false,
+    answerMode: 'NONE',
+    targetPages: 1,
+    autoFill: false,
+    title: '随机一张纸',
+    subtitle: `${subjects.map((s) => SUBJECT_LABEL[s]).join(' + ')} · 一页铺满`,
+  };
+}
+
+function randomTrial(spec) {
+  const paper = compose(spec, new Set(), null);
+  if (!paper.questions.length) return null;
+  const result = renderPaper(assemble(spec, paper));
+  return {
+    spec, paper, result,
+    fill: lastFill(result),
+    pages: result.contentPageCount,
+  };
+}
+
+/** 题量试排：多页 / 缩字就减，空白就加；最多 12 轮，绝不把界面卡在这里 */
+function fitRandomOnePage(seed, subjects) {
+  let spec = randomBaseSpec(seed, subjects);
+  let best = null;
+  for (let round = 0; round < 12; round += 1) {
+    const trial = randomTrial(spec);
+    if (!trial) break;
+    const single = trial.pages === 1;
+    const crisp = trial.result.typeScale >= RANDOM_SCALE_OK;
+    if (single && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
+    if (single && crisp && trial.fill >= RANDOM_FILL_OK) return best;
+
+    const entries = Object.entries(spec.counts).sort((a, b) => b[1] - a[1]);
+    if (!entries.length) break;
+    if (!single || !crisp) {
+      // 一页装不下 / 排版器已经缩字号 → 减最大那个大题，别动小题型
+      const [k, v] = entries[0];
+      const next = Math.max(2, Math.round(v * 0.8));
+      if (next === v) {
+        const second = entries[1];
+        if (!second) break;
+        spec = { ...spec, counts: { ...spec.counts, [second[0]]: Math.max(1, second[1] - 1) } };
+      } else {
+        spec = { ...spec, counts: { ...spec.counts, [k]: next } };
+      }
+    } else {
+      // 已经一页却还有空白 → 只往短答题型里加，长题一加就顶到第二页
+      const dense = entries.find(([k, v]) => v > 0 && (TYPE[k]?.answerLines ?? 0) === 0) ?? entries[0];
+      spec = { ...spec, counts: { ...spec.counts, [dense[0]]: dense[1] + 4 } };
+    }
+  }
+  return best;
+}
+
+async function generateRandomOnePage(subjects = randomSubjectList()) {
+  try {
+    const subs = subjects.length ? subjects : SUBJECT_ALL.filter((s) => subjectAvailableFor(s, ensureSpec().grade));
+    const base = randomBaseSpec(1, subs);
+    if (Object.keys(base.counts).some((k) => k.startsWith('CURRIC_'))) await loadCurriculumFor(subs);
+    const seed = nextRandomSeed();
+    const chosen = fitRandomOnePage(seed, subs);
+    if (!chosen || !chosen.paper.questions.length) {
+      toast('这个年级暂时凑不出满页的随机卷，换个年级或科目再试');
+      return null;
+    }
+    ensureUids(chosen.paper);
+    state.spec = chosen.spec;
+    state.paper = chosen.paper;
+    state.result = chosen.result;
+    state.previewKind = 'paper';
+    state.randomMode = true;
+    state.openLayout = {};
+    state.editor = false;
+    state.editInline = false;
+    save();
+    openPreview();
+    toast(`换好了：${chosen.paper.questions.length} 题 · 正文一张纸 · 铺满 ${Math.round(chosen.fill * 100)}%`);
+    return chosen;
+  } catch (e) {
+    console.error('随机出卷失败', e);
+    toast(`随机出卷失败：${e?.message ?? e}`);
+    return null;
+  }
+}
+
+function randomCard() {
+  const grade = ensureSpec().grade;
+  const available = SUBJECT_ALL.filter((s) => subjectAvailableFor(s, grade));
+  const picked = (state.randomSubjects ?? []).filter((s) => available.includes(s));
+  const chips = h('div', { class: 'chips' }, [
+    h('button', {
+      class: `chip${picked.length ? '' : ' on'}`,
+      text: '不限科目',
+      onclick: () => { state.randomSubjects = []; save(); render(); },
+    }),
+    ...available.map((s) => h('button', {
+      class: `chip${picked.includes(s) ? ' on' : ''}`,
+      text: SUBJECT_LABEL[s],
+      onclick: () => {
+        state.randomSubjects = picked.includes(s)
+          ? picked.filter((x) => x !== s)
+          : available.filter((x) => picked.includes(x) || x === s);
+        save();
+        render();
+      },
+    })),
+  ]);
+  const label = picked.length
+    ? `换一张 · ${picked.map((s) => SUBJECT_LABEL[s]).join('+')}`
+    : '换一张 · 不限科目';
+  return card('随机一张纸',
+    h('p', { class: 'hint', text: '一点一张、张张不同：正文只有一页，排版会把答题线和行距撑开，不留半页空白。' }),
+    chips,
+    h('div', { class: 'row' }, [button(label, 'primary', () => generateRandomOnePage())]),
+  );
 }
 
 /** 每道题一个稳定编号：编辑器靠它把「纸上点的那块」和「数据里那道题」对上。
@@ -1396,6 +1558,7 @@ function previewScreen() {
 
   const toolButtons = [
     button('← 返回', 'ghost', () => { state.tab = 'create'; state.editor = false; render(); }),
+    ...(state.randomMode ? [button('↻ 换一张', 'primary', () => generateRandomOnePage())] : []),
     info,
     button('－', 'ghost', () => zoomStep(-0.1)),
     zoomLabel,
@@ -3154,6 +3317,9 @@ function settingsPack() {
     lastReroll: state.lastReroll,
     practiceLog: state.practiceLog,
     dailyLog: state.dailyLog,
+    randomSubjects: state.randomSubjects,
+    randomMode: state.randomMode,
+    lastRandomSeed: state.lastRandomSeed,
     ui: state.ui,
   };
 }
@@ -3164,12 +3330,14 @@ async function importSettingsPack(file) {
     const data = JSON.parse(await file.text());
     if (!data || typeof data !== 'object' || !data.spec) throw new Error('不是试卷工坊设置包');
     ['students', 'customSheets', 'history', 'mistakes', 'presets', 'printPresets',
-      'feedback', 'practiceLog', 'dailyLog'].forEach((k) => {
+      'feedback', 'practiceLog', 'dailyLog', 'randomSubjects'].forEach((k) => {
       if (Array.isArray(data[k])) state[k] = data[k];
     });
     state.spec = data.spec;
     state.bankPack = data.bankPack ?? null;
     state.lastReroll = data.lastReroll ?? null;
+    state.randomMode = !!data.randomMode;
+    state.lastRandomSeed = data.lastRandomSeed ?? 0;
     state.ui = { ...state.ui, ...(data.ui ?? {}) };
     if (state.bankPack?.data) useExamBankPack(state.bankPack.data);
     else loadExamBank();
@@ -3325,7 +3493,7 @@ function render() {
       // 电脑端两列并排：左「出什么卷 + 题型」，右「自编题 + 卷面定制」；
       // 手机端 .create-cols 退化成块级，还是原来那样竖着堆。
       view.appendChild(h('div', { class: 'create-cols' }, [
-        h('div', { class: 'col' }, [presetCard(), paramCard(), examCard(), pointsCard(), typesCard()]),
+        h('div', { class: 'col' }, [randomCard(), presetCard(), paramCard(), examCard(), pointsCard(), typesCard()]),
         h('div', { class: 'col' }, [customCard(), layoutCard()]),
       ]));
       view.appendChild(h('div', { class: 'create-actions' }, [
@@ -3391,6 +3559,7 @@ async function boot() {
 window.__papermill = state;
 window.__papermillTools = {
   zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack, dailySeed,
+  randomOnePage: { generate: generateRandomOnePage, fit: fitRandomOnePage, subjects: randomSubjectList },
   // v0.33.0 思维类自检入口：两端同算法，网页这边直接裸调生成器验证
   logicGenerators: { SudokuGenerator, Game24Generator, RiddleGenerator, Rng },
 };
