@@ -286,6 +286,10 @@ class AppState(private val rawContext: Context) {
     var answerMode by mutableStateOf(AnswerMode.LAST_PAGE)
     var showNameRow by mutableStateOf(true)
     var titleOverride by mutableStateOf<String?>(null)
+    /** v0.34.0 随机一张纸：ALL = 不限科目；其余是 Subject.name */
+    var randomSubjectKey by mutableStateOf("ALL")
+    var randomMode by mutableStateOf(false)
+    private var lastRandomSeed = 0L
     var autoFillPage by mutableStateOf(true)
     /** 竖版 / 横版 A4，预览页可直接改并即时重排 */
     var orientation by mutableStateOf(PageOrientation.PORTRAIT)
@@ -2061,6 +2065,7 @@ class AppState(private val rawContext: Context) {
         }
         busy = true
         try {
+            randomMode = false
             val plan = fillToPage(seed, counts, rounds = 5)
             counts = LinkedHashMap(plan.counts)
             // A/B 卷：B 卷沿用 A 卷补满后的题量与结构，只换种子。
@@ -2107,6 +2112,123 @@ class AppState(private val rawContext: Context) {
         } catch (t: Throwable) {
             android.util.Log.e("PapermillGen", "生成失败 grade=$grade", t)
             toast = "生成失败：${t.message ?: t.javaClass.simpleName}"
+        }
+        busy = false
+    }
+
+    // ---------------------------------------------------------------- 随机一张纸（v0.34.0）
+    //
+    // 与网页端同一口径：answerMode=NONE + targetPages=1 保证只印一张纸；
+    // 排版器原本就会把答题线和行距撑到 96%，这里只把题量试到「一页 + 不缩字」。
+
+    /**
+     * 题量试排：多页 / 缩字号就减最大那个大题，空白就往短答题型里加。
+     * 每轮只调一个旋钮，最多 12 轮；全程不落库、不渲染缩略图。
+     */
+    private suspend fun fitRandomOnePage(seed: Long): Built? {
+        var working = LinkedHashMap(counts)
+        var best: Built? = null
+        var bestFill = -1f
+        for (attempt in 0 until 12) {
+            val probe = withContext(Dispatchers.IO) {
+                buildOnce(seed, working, save = false, withPreviews = false)
+            }
+            val pages = probe.pdf.contentPageCount
+            val ratio = contentFillRatio(probe.pdf)
+            // App 的题型表比网页端更容易出现长题（科学选择题带选项行），
+            // 压到 0.85 仍有 9.35pt，能读；与其为了 0.94 把科目砍光，不如接受轻微缩字。
+            val crisp = probe.pdf.typeScale >= 0.85f
+            // 先挑不缩字的；真凑不出来也要留下「一页但缩过字」的那版 ——
+            // 用户点名要的是一张纸，不能为了字体大一点就回他一句「凑不出来」。
+            if (pages == 1 && ratio > bestFill && (crisp || best == null)) {
+                best = probe
+                bestFill = ratio
+            }
+            if (pages == 1 && crisp && ratio >= 0.9f) return probe
+
+            val entries = working.entries.sortedByDescending { it.value }
+            if (entries.isEmpty()) break
+            if (pages > 1 || !crisp) {
+                val first = entries.first()
+                val next = (first.value * 0.8f).roundToInt().coerceAtLeast(2)
+                if (next == first.value) {
+                    val second = entries.getOrNull(1) ?: break
+                    working[second.key] = (second.value - 1).coerceAtLeast(1)
+                } else {
+                    working[first.key] = next
+                }
+            } else {
+                val dense = entries.firstOrNull { it.key.answerLines == 0 } ?: entries.first()
+                working[dense.key] = dense.value + 4
+            }
+        }
+        return best
+    }
+
+    /**
+     * 随机卷只开「每科一个代表题型」：默认卷多学科会铺 7 个大大小小的题型，
+     * 七个大题标题本身就占掉小半页，一页装不下就会被压到 72% 字号。
+     * 每个科目留一个短答题型，科目照样混着出，字能大一号。
+     */
+    private fun compactRandomCounts(subs: List<Subject>): LinkedHashMap<QuestionType, Int> {
+        val types = GeneratorRegistry.availableFor(grade, subs)
+        val out = LinkedHashMap<QuestionType, Int>()
+        subs.forEach { s ->
+            val t = types.firstOrNull { it.answerLines == 0 && GeneratorRegistry.subjectOf(it) == s }
+                ?: types.firstOrNull { GeneratorRegistry.subjectOf(it) == s }
+            if (t != null && t !in out) out[t] = 12
+        }
+        if (out.size < 2) {
+            types.filter { it.answerLines == 0 && it !in out }
+                .take(3 - out.size)
+                .forEach { out[it] = 12 }
+        }
+        return out.ifEmpty {
+            LinkedHashMap(PaperComposer.defaultSpec(grade, subs, Tilt.BALANCED, PaperKind.ALL).counts)
+        }
+    }
+
+    /**
+     * 随机一张纸：一颗新种子 → 试排到一页铺满 → 正式出卷并直接进预览。
+     * [subjectKey] 为 ALL 时按当前年级能开的科目混着出；否则只出那一科。
+     */
+    suspend fun generateRandomOnePage(subjectKey: String = randomSubjectKey) {
+        busy = true
+        try {
+            randomSubjectKey = subjectKey
+            val subs = if (subjectKey == "ALL" || subjectKey.isBlank()) {
+                Subject.values().filter { it.availableFor(grade) }
+            } else {
+                listOf(runCatching { Subject.valueOf(subjectKey) }.getOrDefault(Subject.MATH))
+            }
+            subjects = subs
+            subject = subs.first()
+            points = emptyList()
+            exam = false
+            answerMode = AnswerMode.NONE
+            targetPages = 1
+            titleOverride = "随机一张纸"
+            counts = compactRandomCounts(subs)
+
+            var seed = kotlin.math.abs(Random().nextLong())
+            if (seed <= 0L || seed == lastRandomSeed) seed = (seed % 2147483646L) + 1L
+            lastRandomSeed = seed
+
+            val fitted = fitRandomOnePage(seed)
+                ?: throw IllegalStateException("这个年级暂时凑不出满页的随机卷")
+            counts = LinkedHashMap(fitted.paper.spec.counts)
+            val final = withContext(Dispatchers.IO) {
+                buildOnce(seed, counts, save = true, withPreviews = true)
+            }
+            applyBuilt(final)
+            randomMode = true
+            poolDrained = false
+            previewOrigin = if (screen == Screen.CREATE) Screen.CREATE else Screen.HOME
+            screen = Screen.PREVIEW
+            toast = "换好了：${final.paper.questions.size} 题 · 正文一张纸 · 铺满 $lastContentFillPercent%"
+        } catch (t: Throwable) {
+            android.util.Log.e("PapermillGen", "随机出卷失败", t)
+            toast = "随机出卷失败：${t.message ?: t.javaClass.simpleName}"
         }
         busy = false
     }

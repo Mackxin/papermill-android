@@ -1441,6 +1441,38 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
         state.refreshLivePreview()
     }
 
+    // v0.34.0 随机一张纸：放在参数页最上面，一点就出卷；科目不限或只出一科。
+    CardSection(title = "随机一张纸", hint = "一点一张、张张不同 · 正文只有一页，排版自动撑满") {
+        Text(
+            "适合不想挑题型、只想每天打一张的情况：按当前年级随机组合，正文只有一页。",
+            fontSize = PaperDimens.CaptionSp,
+            color = PaperColors.OnSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChoiceChip("不限科目", state.randomSubjectKey == "ALL") {
+                state.randomSubjectKey = "ALL"
+            }
+            Subject.values().filter { it.availableFor(state.grade) }.forEach { s ->
+                ChoiceChip(s.label, state.randomSubjectKey == s.name) {
+                    state.randomSubjectKey = s.name
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val scopeLabel = if (state.randomSubjectKey == "ALL") {
+            "不限科目"
+        } else {
+            runCatching { Subject.valueOf(state.randomSubjectKey).label }
+                .getOrDefault(state.randomSubjectKey)
+        }
+        PrimaryButton("换一张 · $scopeLabel", enabled = !state.busy) {
+            scope.launch { state.generateRandomOnePage() }
+        }
+    }
+
+    Spacer(Modifier.height(PaperDimens.Gap))
+
     CardSection(title = "常用设置", hint = "调好年级 / 科目 / 难度 / 题量后存一套，下次一点就回来") {
         if (state.presets.isEmpty()) {
             Text(
@@ -2487,6 +2519,19 @@ private fun PreviewScreen(
                     color = if (pct < 84) PaperColors.Accent else PaperColors.Success,
                     bg = if (pct < 84) PaperColors.AccentContainer else PaperColors.PrimaryContainer,
                 )
+            }
+        }
+        // v0.34.0：随机模式留在预览页，连点连换，不用退回参数页
+        if (!isRef && state.randomMode) {
+            Spacer(Modifier.height(10.dp))
+            val scopeLabel = if (state.randomSubjectKey == "ALL") {
+                "不限科目"
+            } else {
+                runCatching { Subject.valueOf(state.randomSubjectKey).label }
+                    .getOrDefault(state.randomSubjectKey)
+            }
+            PrimaryButton("↻ 换一张 · $scopeLabel", enabled = !state.busy) {
+                scope.launch { state.generateRandomOnePage() }
             }
         }
         if (!isRef && state.finalSuggestExtra > 0) {
