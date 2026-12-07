@@ -36,6 +36,8 @@ data class PracticeSheet(
         const val GROUP_MATH = "数学 · 演算纸"
         const val GROUP_NOTE = "笔记 · 表格"
         const val GROUP_EXTRA = "兴趣 · 其他"
+        /** v0.33.0：发散思维打印卡。不进试卷、不批改，只提供一页纸让孩子写。 */
+        const val GROUP_THINK = "思维发散 · 打印卡"
     }
 }
 
@@ -201,6 +203,50 @@ object PracticeData {
                 hint = "从左上角入口走进去，到右下角出口走出来；可用铅笔，走错就擦掉重来",
             ),
             group = PracticeSheet.GROUP_EXTRA,
+        ),
+
+        // ---------------- 思维发散 · 打印卡（v0.33.0） ----------------
+        // 这一组不是「题」：没有唯一答案、不批改，只给一句提示和一整页横线。
+        // 所有提示语都是自编，不取自任何思维卡产品；纸型复用 LINED，零新增渲染代码。
+        PracticeSheet(
+            "think-spoon", "开放思维卡 · 勺子的 10 种用途", "4–11 岁 · 越不一样越好",
+            PaperGrid(GridStyle.LINED, cell = 34f, hint = "除了吃饭，勺子还能做什么？写出 10 种，想法越不一样越好。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-water", "开放思维卡 · 没有杯子怎么运水", "4–11 岁 · 想出 5 种办法",
+            PaperGrid(GridStyle.LINED, cell = 34f, hint = "不用杯子，你能想出几种把水从一个地方运到另一个地方的办法？"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-quiet", "开放思维卡 · 让教室更安静", "倒推目标 · 写出 8 条建议",
+            PaperGrid(GridStyle.LINED, cell = 34f, hint = "如果目标是「下课前教室一直很安静」，我们能做些什么？写出 8 条。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-bag", "开放思维卡 · 书包会说话", "换位思考 · 写 6 件它会说的事",
+            PaperGrid(GridStyle.LINED, cell = 34f, hint = "假如你的书包会说话，它今天最想跟你说什么？写 6 件，每件写一句话。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-word", "词语联想卡 · 从一个词想到 10 个词", "发散联想 · 不要求同类",
+            PaperGrid(GridStyle.LINED, cell = 34f, hint = "选一个词写在最上面，再写出由它想到的 10 个词。前后两个词不必有联系。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-24-three", "一题多解卡 · 凑 24 写 3 种算法", "4、6、7、9 各用一次",
+            PaperGrid(GridStyle.LINED, cell = 38f, hint = "用 4、6、7、9 各一次算出 24。写出 3 种不同的算法，每种写在一条横线上。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-two-ways", "一题多解卡 · 同一道题写 2 种解法", "自编应用题 · 画图也算一种",
+            PaperGrid(GridStyle.LINED, cell = 38f, hint = "自己出一道两步计算的应用题，再用两种不同的方法把它算出来（画图也可以）。"),
+            group = PracticeSheet.GROUP_THINK,
+        ),
+        PracticeSheet(
+            "think-pattern", "找规律 · 自己编 3 个规律", "让别人猜 · 答案不唯一",
+            PaperGrid(GridStyle.LINED, cell = 38f, hint = "自己编 3 串有规律的数或图形，每串写出前 4 个，让别人猜第 5 个。"),
+            group = PracticeSheet.GROUP_THINK,
         ),
     )
 

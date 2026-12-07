@@ -702,7 +702,7 @@ await test('打印纸 · 16 张速查表逐张开得出来', async () => {
 });
 
 // 17 --------------------------------------------------------------
-await test('打印纸 · 22 张练习格纸逐张开得出来', async () => {
+await test('打印纸 · 练习格纸逐张开得出来', async () => {
   const tab = qa('#view .chips .chip').find((c) => T(c) === '练习格纸');
   if (!tab) throw new Error('没有「练习格纸」切页');
   tab.click();
@@ -2118,6 +2118,114 @@ await test('每日一练日历 · 日期种子固定，点一天就出那天的�
     .querySelectorAll('.chip').length;
   if (chips !== 14) throw new Error(`日历应有 14 天，实际 ${chips}`);
   return '种子固定 · 今日已记 1 天 · 日历 14 天可补做';
+});
+
+// 65 ---------------------------------------------------------------
+await test('思维类 · 数独四宫格 / 九宫格题面与答案一致', async () => {
+  await freshApp();
+  const { SudokuGenerator, Rng } = D().defaultView.__papermillTools.logicGenerators;
+  const check = (grade, difficulty) => {
+    const ctx = { grade, difficulty, rng: new Rng(20261207), blocked: new Set(), subjects: [] };
+    const p = SudokuGenerator.make(ctx);
+    if (!p || !p[1]) throw new Error('数独没出出来');
+    const rows = p[0].split('\n').slice(1);
+    const ans = p[1].split(' ');
+    const size = grade <= 2 ? 4 : 9;
+    if (rows.length !== size || ans.length !== size) throw new Error(`行数不对：${rows.length}/${ans.length}`);
+    const expectName = size === 4 ? '四宫格' : '九宫格';
+    if (!p[0].includes(expectName)) throw new Error(`没标 ${expectName}`);
+    for (let i = 0; i < size; i += 1) {
+      const cells = rows[i].split(' ');
+      if (cells.length !== size || ans[i].length !== size) throw new Error(`第 ${i + 1} 行列数不对`);
+      if (new Set(ans[i].split('')).size !== size) throw new Error('答案行里有重复数字');
+      for (let j = 0; j < size; j += 1) {
+        if (cells[j] !== '·' && cells[j] !== ans[i][j]) throw new Error('题面提示数与答案对不上');
+      }
+    }
+    for (let j = 0; j < size; j += 1) {
+      const col = ans.map((row) => row[j]);
+      if (new Set(col).size !== size) throw new Error('答案列里有重复数字');
+    }
+    return `${expectName} ${size}×${size} · 提示数 ${rows.join('').split('·').length === 0 ? 0 : size * size - rows.join('').split('·').length + 1}`;
+  };
+  const a = check(1, 1);
+  const b = check(4, 2);
+  return `${a} / ${b}`;
+});
+
+// 66 ---------------------------------------------------------------
+await test('思维类 · 凑 24 给出 3 种不同算法，每种都算对', async () => {
+  await freshApp();
+  const { Game24Generator, Rng } = D().defaultView.__papermillTools.logicGenerators;
+  const ctx = { grade: 4, difficulty: 2, rng: new Rng(8), blocked: new Set(), subjects: [] };
+  const p = Game24Generator.make(ctx);
+  if (!p || !p[1]) throw new Error('凑 24 没出出来');
+  const sols = p[1].split('｜');
+  if (sols.length !== 3 || new Set(sols).size !== 3) throw new Error(`解法不是 3 种不同：${p[1]}`);
+  const js = (e) => e.replace(/×/g, '*').replace(/÷/g, '/').replace(/＋/g, '+').replace(/－/g, '-');
+  sols.forEach((s) => {
+    const v = Function(`"use strict";return (${js(s)})`)();
+    if (Math.abs(v - 24) > 1e-6) throw new Error(`${s} = ${v}`);
+  });
+  if (!/①/.test(p[0]) || !/③/.test(p[0])) throw new Error('题干没有三条空位');
+  return `3 种解法都等于 24 · ${sols[0]}`;
+});
+
+// 67 ---------------------------------------------------------------
+await test('思维类 · 动脑筋题库 36 条，出题答案唯一', async () => {
+  await freshApp();
+  const res = await fetch('data/content.json');
+  const data = await res.json();
+  if (!Array.isArray(data.riddles) || data.riddles.length !== 36) {
+    throw new Error(`题库条数不对：${data.riddles?.length}`);
+  }
+  const ids = new Set(data.riddles.map((x) => x.q));
+  if (ids.size !== data.riddles.length) throw new Error('题库里有重复题');
+  if (data.riddles.some((x) => !x.q || !x.a)) throw new Error('有题没答案');
+  const { RiddleGenerator, Rng } = D().defaultView.__papermillTools.logicGenerators;
+  const list = RiddleGenerator.generate({
+    grade: 3, count: 5, difficulty: 2, rng: new Rng(11), blocked: new Set(), subjects: [],
+  });
+  if (list.length !== 5 || list.some((q) => !q.stem.startsWith('【动脑筋】') || !q.answer)) {
+    throw new Error('动脑筋出题格式不对');
+  }
+  return `36 条唯一答案 · 抽出 ${list.length} 道`;
+});
+
+// 68 ---------------------------------------------------------------
+await test('思维卡 · 8 张发散打印卡在练习格纸里能打开', async () => {
+  await freshApp();
+  dock('打印纸');
+  await waitFor(() => q('#view .sheet-grid'), '打印纸页');
+  const tab = qa('#view .chips .chip').find((c) => T(c) === '练习格纸');
+  if (!tab) throw new Error('没有练习格纸切页');
+  tab.click();
+  await waitFor(() => qa('#view .sheet-card').length >= 30, '30 张格纸');
+  const think = qa('#view .sheet-card').filter((c) => /勺子的 10 种用途|没有杯子|教室更安静|书包会说话|词语联想卡|凑 24 写 3 种|同一道题写 2 种|自己编 3 个规律/.test(T(c)));
+  if (think.length !== 8) throw new Error(`思维卡只有 ${think.length} 张`);
+  think[0].click();
+  await waitFor(() => modal(), '思维卡预览');
+  const text = T(modal());
+  if (!/勺子/.test(text)) throw new Error('提示语没印出来');
+  closeModal();
+  return '8 张思维卡 · 提示语可打印';
+});
+
+// 69 ---------------------------------------------------------------
+await test('思维类 · 从出卷页勾数独能真的出题并排版', async () => {
+  await freshApp();
+  await waitFor(() => q('#view .type-list'), '出卷页');
+  const items = qa('#view .type-item');
+  const sud = items.find((n) => /数独/.test(T(n.querySelector('.type-name'))));
+  if (!sud) throw new Error('题型列表里没有数独');
+  items.forEach((n) => setControl(n.querySelector('input.num'), '0'));
+  setControl(sud.querySelector('input.num'), '1');
+  await sleep(120);
+  const r = await generate();
+  if (!/数独/.test(r.text)) throw new Error('卷面上没有数独题');
+  if (!/·/.test(r.text)) throw new Error('数独空格没印出来');
+  if (r.n < 1) throw new Error('没排出页面');
+  return `${r.n} 页 · 数独题正常排版`;
 });
 
 // ---------------------------------------------------------------- 收尾

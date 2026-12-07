@@ -23,6 +23,7 @@ import { generators as curricGens } from '../gen/curric.js';
 import { generators as scienceGens } from '../gen/science.js';
 import { generators as figureGens } from '../gen/figures.js';
 import { generators as refGens } from '../gen/refs.js';
+import { generators as logicGens } from '../gen/logic.js';
 
 /** 顺序即「默认卷取前 N 种」的顺序，和 App 一致：看图题排最后 */
 export const ALL_GENERATORS = [
@@ -37,6 +38,8 @@ export const ALL_GENERATORS = [
   ...curricGens,
   ...scienceGens,
   ...figureGens,
+  // v0.33.0 思维类放最后：默认卷「智能配比」取前 N 种，加了也不改老用户出过的卷
+  ...logicGens,
 ];
 
 const BY_TYPE = new Map();

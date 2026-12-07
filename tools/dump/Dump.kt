@@ -3,6 +3,7 @@ import com.papermill.app.domain.content.Idioms
 import com.papermill.app.domain.content.Phonics
 import com.papermill.app.domain.content.Poems
 import com.papermill.app.domain.content.Textbook
+import com.papermill.app.domain.content.ThinkingBank
 import com.papermill.app.domain.generate.ThemeBank
 import com.papermill.app.domain.reference.PracticeData
 import com.papermill.app.domain.reference.ReferenceData
@@ -210,6 +211,16 @@ fun main(args: Array<String>) {
         out.append(",\"showThemeWords\":"); out.append(s.grid.showThemeWords)
         out.append("}}")
     }
+    out.append("],\n")
+
+    // ---------------- 自编动脑筋题（v0.33.0） ----------------
+    out.append("\"riddles\":[")
+    ThinkingBank.riddles.forEachIndexed { i, it ->
+        if (i > 0) out.append(',')
+        out.append("{\"q\":"); out.q(it.q)
+        out.append(",\"a\":"); out.q(it.a)
+        out.append('}')
+    }
     out.append("]\n}\n")
 
     val target = if (args.isNotEmpty()) File(args[0]) else File("content.json")
@@ -219,5 +230,6 @@ fun main(args: Array<String>) {
     println("grammar=${Grammar.points.size}/${Grammar.items.size} phonemes=${Phonics.all.size} " +
         "idioms=${Idioms.items.size} poems=${Poems.items.size} hanzi=${Textbook.hanzi.size} " +
         "words=${Textbook.words.size} themes=${ThemeBank.themes.size} " +
-        "references=${ReferenceData.sheets.size} practice=${PracticeData.sheets.size}")
+        "references=${ReferenceData.sheets.size} practice=${PracticeData.sheets.size} " +
+        "riddles=${ThinkingBank.riddles.size}")
 }

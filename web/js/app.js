@@ -25,6 +25,7 @@ import {
 } from './core/composer.js';
 import { availableTypes, generatorOf, runGenerator, generatorCount } from './core/registry.js';
 import { applyRefWords, wordBankSize } from './gen/language.js';
+import { SudokuGenerator, Game24Generator, RiddleGenerator } from './gen/logic.js';
 import { renderPaper, assemble, repaintQuestion, repaintAnswer, questionWidths } from './core/renderer.js';
 import { renderPages, applyZoom, printPaper, describe, printNodes } from './ui/paper.js';
 import { exportPdf, exportPngs } from './ui/export.js';
@@ -3388,7 +3389,11 @@ async function boot() {
 
 // 自检页 / 控制台调试用：拿到当前状态与渲染结果
 window.__papermill = state;
-window.__papermillTools = { zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack, dailySeed };
+window.__papermillTools = {
+  zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack, dailySeed,
+  // v0.33.0 思维类自检入口：两端同算法，网页这边直接裸调生成器验证
+  logicGenerators: { SudokuGenerator, Game24Generator, RiddleGenerator, Rng },
+};
 
 // 窗口尺寸变了（拖动窗口 / 转屏 / 收起侧栏）：预览页重新按宽度铺满纸面
 let resizeTimer = null;

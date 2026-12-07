@@ -132,6 +132,12 @@ export const QUESTION_TYPES = [
   T('CLOCK_READ', '认识钟面', 1, 0, '看钟面，写出钟面上的时刻。'),
   T('BAR_CHART', '条形统计图', 1, 0, '看统计图回答问题，把答案填在括号里。'),
 
+  // v0.33.0 思维类：数独（唯一解，可批改）、凑 24（多答案）、动脑筋（自编逻辑题）
+  // 都必须整宽：数独是 4~9 行网格，24 点是三行算式空位，挤进半栏会看不清。
+  T('SUDOKU', '数独', 1, 0, '在空格里填数，每行、每列、每个小宫里的数字都不能重复。', false),
+  T('GAME24', '凑 24 · 多解法', 1, 0, '每个数都要用到且只用一次，写出 3 种不同的算法。', false),
+  T('RIDDLE', '动脑筋', 1, 0, '读一读，想一想，把答案写在括号里。', false),
+
   // 自编题：内容由用户给，不进题型库（没有随机出题这回事），只复用排版规则
   T('CUSTOM', '自编题', 2, 1),
 ].map((t, i) => ({ ...t, order: i }));
@@ -145,7 +151,7 @@ const FAMILY_OF = {
   EXPRESSION: 'CALC', FRACTION: 'CALC', EQUATION: 'CALC', RATIONAL: 'CALC',
   ALGEBRA: 'CALC', RADICAL: 'CALC', MAKE_TEN: 'CALC', CHAIN_CALC: 'CALC',
   MIXED_CALC: 'CALC', TENS_CALC: 'CALC', TWO_DIGIT: 'CALC', COMPARE: 'CALC',
-  COUNTING: 'CALC', FIGURE_EXPR: 'CALC',
+  COUNTING: 'CALC', FIGURE_EXPR: 'CALC', SUDOKU: 'CALC', GAME24: 'CALC',
   WORD_PROBLEM: 'APPLY', PHYSICS_CALC: 'APPLY', CHEMISTRY_CALC: 'APPLY', BAR_CHART: 'APPLY',
   SENTENCE_ORDER: 'READING', CLOZE: 'READING',
   SCIENCE_JUDGE: 'JUDGE',
@@ -157,7 +163,7 @@ const FAMILY_OF = {
   WORD_SCRAMBLE: 'BLANK', THEME_PINYIN: 'BLANK', THEME_GROUP: 'BLANK', PHONETIC_WRITE: 'BLANK',
   TEXTBOOK_HANZI: 'BLANK', TEXTBOOK_WORD: 'BLANK', IDIOM_FILL: 'BLANK', POEM_FILL: 'BLANK',
   CLASSIFIER_FILL: 'BLANK', ANTONYM: 'BLANK',
-  CURRIC_BLANK: 'BLANK', SCIENCE_BLANK: 'BLANK', CUSTOM: 'BLANK',
+  CURRIC_BLANK: 'BLANK', SCIENCE_BLANK: 'BLANK', RIDDLE: 'BLANK', CUSTOM: 'BLANK',
 };
 
 QUESTION_TYPES.forEach((t) => { t.family = FAMILY_OF[t.key]; });

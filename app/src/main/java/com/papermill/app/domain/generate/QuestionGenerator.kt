@@ -227,6 +227,8 @@ object GeneratorRegistry {
         // 放在最后：默认卷的「智能配比」按列表顺序取前 N 种，追加在末尾
         // 才保证用户原来出过的卷子题型不变，要看图题自己勾选
         FigureCountGenerator, FigureExprGenerator, ClockReadGenerator, BarChartGenerator,
+        // v0.33.0 思维类（同网页端，放最后保证默认卷题型不变）
+        SudokuGenerator, Game24Generator, RiddleGenerator,
     )
 
     /** 关于页实时统计题型总数 */

@@ -162,6 +162,12 @@ enum class QuestionType(
     CLOCK_READ("认识钟面", 1, 0, "看钟面，写出钟面上的时刻。"),
     BAR_CHART("条形统计图", 1, 0, "看统计图回答问题，把答案填在括号里。"),
 
+    // v0.33.0 思维类：数独唯一解可批改；凑 24 是多答案题（写满 3 种才算）；
+    // 动脑筋是自编逻辑题库。三者题干都长，必须整宽，不随纸尾加横线。
+    SUDOKU("数独", 1, 0, "在空格里填数，每行、每列、每个小宫里的数字都不能重复。", false),
+    GAME24("凑 24 · 多解法", 1, 0, "每个数都要用到且只用一次，写出 3 种不同的算法。", false),
+    RIDDLE("动脑筋", 1, 0, "读一读，想一想，把答案写在括号里。", false),
+
     /**
      * 自编题（v0.19.0）：内容完全由用户自己给，见 [CustomSheet]。
      *
@@ -183,7 +189,7 @@ enum class QuestionType(
         get() = when (this) {
             ORAL, ORAL_MISSING, ORAL_REMAINDER, VERTICAL, EXPRESSION, FRACTION, EQUATION,
             RATIONAL, ALGEBRA, RADICAL, MAKE_TEN, CHAIN_CALC, MIXED_CALC, TENS_CALC,
-            TWO_DIGIT, COMPARE, COUNTING,
+            TWO_DIGIT, COMPARE, COUNTING, SUDOKU, GAME24,
             -> QuestionFamily.CALC
 
             WORD_PROBLEM, PHYSICS_CALC, CHEMISTRY_CALC -> QuestionFamily.APPLY
@@ -209,7 +215,7 @@ enum class QuestionType(
             NUMBER_PATTERN, LETTER_ORDER, WORD_SCRAMBLE, THEME_PINYIN, THEME_GROUP,
             PHONETIC_WRITE, TEXTBOOK_HANZI, TEXTBOOK_WORD, IDIOM_FILL, POEM_FILL,
             CLASSIFIER_FILL, ANTONYM,
-            CURRIC_BLANK, SCIENCE_BLANK, CUSTOM,
+            CURRIC_BLANK, SCIENCE_BLANK, RIDDLE, CUSTOM,
             -> QuestionFamily.BLANK
         }
 }
