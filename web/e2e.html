@@ -768,9 +768,12 @@ await test('刷新后数据还在（localStorage）', async () => {
   if (!before.students?.length) throw new Error('存档里没有学生');
   if (!before.mistakes?.length) throw new Error('存档里没有错题');
   if (!before.customSheets?.length) throw new Error('存档里没有自编题');
+  frame.contentWindow.__e2eFreshToken = true;
   frame.src = 'index.html';
-  await new Promise((r) => { frame.onload = r; });
-  await waitFor(() => q('#view .student-strip'), '重开后出卷页');
+  await waitFor(() => {
+    const w = frame.contentWindow;
+    return !w.__e2eFreshToken && w.__papermill && w.document.querySelector('#view .student-strip');
+  }, '重开后出卷页');
   const pill = qa('#view .student-pill').map(T).join('|');
   if (!/小明/.test(pill)) throw new Error('重开后学生条丢了：' + pill);
   return `学生 ${before.students.length} · 错题 ${before.mistakes.length} · 自编题 ${before.customSheets.length}`;
@@ -1529,8 +1532,14 @@ function sectionHeads(text) {
 async function freshApp() {
   // 注意是 window.localStorage：document 上没有这个属性（踩过一次）
   frame.contentWindow.localStorage.removeItem(KEY);
+  // 只在旧文档的 create-actions 上等会立刻返回，测试就去操作马上要被换掉的 DOM ——
+  // 数据没并进词表、导航找不到按钮全是这个竞态。给旧窗口盖章，盖章消失才算真重开。
+  frame.contentWindow.__e2eFreshToken = true;
   D().location.reload();
-  await waitFor(() => q('#view .create-actions'), '出卷页重开', 15000);
+  await waitFor(() => {
+    const w = frame.contentWindow;
+    return !w.__e2eFreshToken && w.__papermill && w.document.querySelector('#view .create-actions');
+  }, '出卷页重开', 15000);
   await sleep(500);
 }
 
@@ -2231,7 +2240,7 @@ await test('思维类 · 从出卷页勾数独能真的出题并排版', async (
 });
 
 // 70 ---------------------------------------------------------------
-await test('随机一张纸 · 连点三次都只印一页、种子和题目都变、纸面铺满', async () => {
+await test('随机一张纸 · 连点三次正文一页、答案一页，种子和题目都变、纸面铺满', async () => {
   await freshApp();
   const signatures = [];
   for (let i = 0; i < 3; i += 1) {
@@ -2244,22 +2253,31 @@ await test('随机一张纸 · 连点三次都只印一页、种子和题目都�
     await sleep(260);
     const r = collect();
     const st = D().defaultView.__papermill;
-    if (r.n !== 1) throw new Error(`印了 ${r.n} 页，不是一张纸`);
+    if (r.n !== 2) throw new Error(`印了 ${r.n} 页，不是「正文一页 + 答案一页」`);
     if (!st.randomMode) throw new Error('预览页没进入随机模式');
+    if (st.spec.answerMode !== 'LAST_PAGE') throw new Error('随机卷没开答案页');
+    if (st.result.contentPageCount !== 1 || st.result.pageCount !== 2) {
+      throw new Error(`页数不对：正文 ${st.result.contentPageCount} / 总 ${st.result.pageCount}`);
+    }
+    const answerText = T(r.pages[1]);
+    if (!/参考答案/.test(answerText)) throw new Error('第二页不是答案页');
+    const answers = st.paper.questions.map((q) => String(q.answer ?? '').trim()).filter(Boolean);
+    if (!answers.length) throw new Error('题目没有答案值');
+    if (!answers.some((a) => answerText.includes(a))) throw new Error('答案页没印出答案值');
     const fill = st.result.fillRatios[st.result.contentPageCount - 1];
     if (fill < 0.88) throw new Error(`正文只铺了 ${Math.round(fill * 100)}%`);
-    if (r.text.length < 120) throw new Error('纸上题目太少');
-    signatures.push(`${st.spec.seed}|${r.text.slice(0, 160)}`);
+    if (T(r.pages[0]).length < 120) throw new Error('正文题目太少');
+    signatures.push(`${st.spec.seed}|${T(r.pages[0]).slice(0, 160)}|${T(r.pages[1]).slice(0, 80)}`);
     goCreate();
     await waitFor(() => q('#view .create-actions'), '回到出卷页');
     await sleep(120);
   }
   if (new Set(signatures).size !== 3) throw new Error('连点三次出现了重复的卷子');
-  return '3 次都 1 页 · 种子和题目都不同 · 铺满 ≥88%';
+  return '3 次都正文 1 页 + 答案 1 页 · 种子和题目都不同 · 铺满 ≥88%';
 });
 
 // 71 ---------------------------------------------------------------
-await test('随机一张纸 · 限定语文后只出语文题，仍是一页', async () => {
+await test('随机一张纸 · 限定语文后只出语文题，正文一页 + 答案一页', async () => {
   await freshApp();
   const card = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
   const chip = [...card.querySelectorAll('.chip')].find((x) => T(x) === '语文');
@@ -2274,14 +2292,15 @@ await test('随机一张纸 · 限定语文后只出语文题，仍是一页', a
   await sleep(260);
   const r = collect();
   const st = D().defaultView.__papermill;
-  if (r.n !== 1) throw new Error(`限定科目后印了 ${r.n} 页`);
+  if (r.n !== 2) throw new Error(`限定科目后印了 ${r.n} 页`);
+  if (!/参考答案/.test(T(r.pages[1]))) throw new Error('限定科目后答案页没印出来');
   if ((st.randomSubjects ?? []).join() !== 'CHINESE') throw new Error('科目限制没生效');
   const types = Object.keys(st.spec.counts ?? {});
   if (!types.length || types.some((t) => !/PINYIN|HANZI|DICTATION|IDIOM|POEM|THEME|TEXTBOOK|KNOWLEDGE|CLASSIFIER|ANTONYM/.test(t))) {
     throw new Error(`混进了别的科目题型：${types.join(',')}`);
   }
   if (!r.text.includes('随机一张纸')) throw new Error('卷头没印随机一张纸');
-  return `语文 ${types.length} 类题 · 1 页 · ${st.paper.questions.length} 道`;
+  return `语文 ${types.length} 类题 · 正文 1 页 + 答案 1 页 · ${st.paper.questions.length} 道`;
 });
 
 // ---------------------------------------------------------------- 收尾

@@ -493,12 +493,12 @@ async function generatePaper(spec = ensureSpec()) {
   }
 }
 
-// ------------------------------------------------------------------ 随机一张纸（v0.34.0）
+// ------------------------------------------------------------------ 随机一张纸（v0.35.0）
 //
-// 用户要的四件事：只印一张纸、纸上不留空白、连点连换、科目可限可不限。
-// 「一张纸」靠 answerMode=NONE + targetPages=1 双保险；
+// 用户要的五件事：正文只印一张纸、纸上不留空白、答案另附一张纸、连点连换、科目可限可不限。
+// 「正文一张纸」靠 targetPages=1；「答案一张纸」靠 answerMode=LAST_PAGE + 试排时校验答案页数。
 // 「不留空白」交给排版器原有的自动撑满（答题线 → 行距，目标 96%），
-// 这里只负责把题量试到「一页 + 不缩字」，避免在排版器里再开一条分叉。
+// 这里只负责把题量试到「正文一页 + 答案一页 + 不缩字」，避免在排版器里再开一条分叉。
 const RANDOM_FILL_OK = 0.9;
 const RANDOM_SCALE_OK = 0.94;
 
@@ -528,11 +528,11 @@ function randomBaseSpec(seed, subjects) {
     examFamilies: [],
     examPer: 0,
     countsLocked: false,
-    answerMode: 'NONE',
+    answerMode: 'LAST_PAGE',
     targetPages: 1,
     autoFill: false,
     title: '随机一张纸',
-    subtitle: `${subjects.map((s) => SUBJECT_LABEL[s]).join(' + ')} · 一页铺满`,
+    subtitle: `${subjects.map((s) => SUBJECT_LABEL[s]).join(' + ')} · 正文一页 + 答案一页`,
   };
 }
 
@@ -544,10 +544,11 @@ function randomTrial(spec) {
     spec, paper, result,
     fill: lastFill(result),
     pages: result.contentPageCount,
+    answerPages: result.pageCount - result.contentPageCount,
   };
 }
 
-/** 题量试排：多页 / 缩字就减，空白就加；最多 12 轮，绝不把界面卡在这里 */
+/** 题量试排：多页 / 答案跨页 / 缩字就减，空白就加；最多 12 轮，绝不把界面卡在这里 */
 function fitRandomOnePage(seed, subjects) {
   let spec = randomBaseSpec(seed, subjects);
   let best = null;
@@ -555,13 +556,15 @@ function fitRandomOnePage(seed, subjects) {
     const trial = randomTrial(spec);
     if (!trial) break;
     const single = trial.pages === 1;
+    const answerSingle = trial.answerPages === 1;
     const crisp = trial.result.typeScale >= RANDOM_SCALE_OK;
-    if (single && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
-    if (single && crisp && trial.fill >= RANDOM_FILL_OK) return best;
+    const fit = single && answerSingle;
+    if (fit && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
+    if (fit && crisp && trial.fill >= RANDOM_FILL_OK) return best;
 
     const entries = Object.entries(spec.counts).sort((a, b) => b[1] - a[1]);
     if (!entries.length) break;
-    if (!single || !crisp) {
+    if (!fit || !crisp) {
       // 一页装不下 / 排版器已经缩字号 → 减最大那个大题，别动小题型
       const [k, v] = entries[0];
       const next = Math.max(2, Math.round(v * 0.8));
@@ -603,7 +606,7 @@ async function generateRandomOnePage(subjects = randomSubjectList()) {
     state.editInline = false;
     save();
     openPreview();
-    toast(`换好了：${chosen.paper.questions.length} 题 · 正文一张纸 · 铺满 ${Math.round(chosen.fill * 100)}%`);
+    toast(`换好了：${chosen.paper.questions.length} 题 · 正文一页 + 答案一页 · 铺满 ${Math.round(chosen.fill * 100)}%`);
     return chosen;
   } catch (e) {
     console.error('随机出卷失败', e);
@@ -638,7 +641,7 @@ function randomCard() {
     ? `换一张 · ${picked.map((s) => SUBJECT_LABEL[s]).join('+')}`
     : '换一张 · 不限科目';
   return card('随机一张纸',
-    h('p', { class: 'hint', text: '一点一张、张张不同：正文只有一页，排版会把答题线和行距撑开，不留半页空白。' }),
+    h('p', { class: 'hint', text: '一点一张、张张不同：正文一页铺满，答案另附一页，排版会把答题线和行距撑开，不留半页空白。' }),
     chips,
     h('div', { class: 'row' }, [button(label, 'primary', () => generateRandomOnePage())]),
   );

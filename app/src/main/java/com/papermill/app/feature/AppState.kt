@@ -2116,10 +2116,10 @@ class AppState(private val rawContext: Context) {
         busy = false
     }
 
-    // ---------------------------------------------------------------- 随机一张纸（v0.34.0）
+    // ---------------------------------------------------------------- 随机一张纸（v0.35.0）
     //
-    // 与网页端同一口径：answerMode=NONE + targetPages=1 保证只印一张纸；
-    // 排版器原本就会把答题线和行距撑到 96%，这里只把题量试到「一页 + 不缩字」。
+    // 与网页端同一口径：targetPages=1 管正文，answerMode=LAST_PAGE 出答案页；
+    // 试排时同时校验「正文一页 + 答案一页」，排版器再把答题线和行距撑到 96%。
 
     /**
      * 题量试排：多页 / 缩字号就减最大那个大题，空白就往短答题型里加。
@@ -2134,21 +2134,23 @@ class AppState(private val rawContext: Context) {
                 buildOnce(seed, working, save = false, withPreviews = false)
             }
             val pages = probe.pdf.contentPageCount
+            val answerPages = probe.pdf.pageCount - probe.pdf.contentPageCount
             val ratio = contentFillRatio(probe.pdf)
             // App 的题型表比网页端更容易出现长题（科学选择题带选项行），
             // 压到 0.85 仍有 9.35pt，能读；与其为了 0.94 把科目砍光，不如接受轻微缩字。
             val crisp = probe.pdf.typeScale >= 0.85f
-            // 先挑不缩字的；真凑不出来也要留下「一页但缩过字」的那版 ——
-            // 用户点名要的是一张纸，不能为了字体大一点就回他一句「凑不出来」。
-            if (pages == 1 && ratio > bestFill && (crisp || best == null)) {
+            val fit = pages == 1 && answerPages == 1
+            // 先挑不缩字的；真凑不出来也要留下「正文一页 + 答案一页但缩过字」的那版 ——
+            // 用户点名要的是两张固定纸，不能为了字体大一点就回他一句「凑不出来」。
+            if (fit && ratio > bestFill && (crisp || best == null)) {
                 best = probe
                 bestFill = ratio
             }
-            if (pages == 1 && crisp && ratio >= 0.9f) return probe
+            if (fit && crisp && ratio >= 0.9f) return probe
 
             val entries = working.entries.sortedByDescending { it.value }
             if (entries.isEmpty()) break
-            if (pages > 1 || !crisp) {
+            if (!fit || !crisp) {
                 val first = entries.first()
                 val next = (first.value * 0.8f).roundToInt().coerceAtLeast(2)
                 if (next == first.value) {
@@ -2205,7 +2207,7 @@ class AppState(private val rawContext: Context) {
             subject = subs.first()
             points = emptyList()
             exam = false
-            answerMode = AnswerMode.NONE
+            answerMode = AnswerMode.LAST_PAGE
             targetPages = 1
             titleOverride = "随机一张纸"
             counts = compactRandomCounts(subs)
@@ -2225,7 +2227,7 @@ class AppState(private val rawContext: Context) {
             poolDrained = false
             previewOrigin = if (screen == Screen.CREATE) Screen.CREATE else Screen.HOME
             screen = Screen.PREVIEW
-            toast = "换好了：${final.paper.questions.size} 题 · 正文一张纸 · 铺满 $lastContentFillPercent%"
+            toast = "换好了：${final.paper.questions.size} 题 · 正文一页 + 答案一页 · 铺满 $lastContentFillPercent%"
         } catch (t: Throwable) {
             android.util.Log.e("PapermillGen", "随机出卷失败", t)
             toast = "随机出卷失败：${t.message ?: t.javaClass.simpleName}"

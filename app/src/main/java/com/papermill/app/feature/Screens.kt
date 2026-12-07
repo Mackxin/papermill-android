@@ -1441,10 +1441,10 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
         state.refreshLivePreview()
     }
 
-    // v0.34.0 随机一张纸：放在参数页最上面，一点就出卷；科目不限或只出一科。
-    CardSection(title = "随机一张纸", hint = "一点一张、张张不同 · 正文只有一页，排版自动撑满") {
+    // v0.35.0 随机一张纸：放在参数页最上面，一点就出卷；科目不限或只出一科。
+    CardSection(title = "随机一张纸", hint = "一点一张、张张不同 · 正文一页铺满，答案另附一页") {
         Text(
-            "适合不想挑题型、只想每天打一张的情况：按当前年级随机组合，正文只有一页。",
+            "适合不想挑题型、只想每天打一张的情况：按当前年级随机组合，正文只有一页，答案另印一页。",
             fontSize = PaperDimens.CaptionSp,
             color = PaperColors.OnSurfaceVariant,
         )
