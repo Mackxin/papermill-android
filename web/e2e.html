@@ -1532,14 +1532,21 @@ function sectionHeads(text) {
 async function freshApp() {
   // 注意是 window.localStorage：document 上没有这个属性（踩过一次）
   frame.contentWindow.localStorage.removeItem(KEY);
+  await reloadApp();
+}
+
+/** 只重开页面、**不清存档**：给「先写一份存档再回放」的用例用 */
+async function reloadApp() {
   // 只在旧文档的 create-actions 上等会立刻返回，测试就去操作马上要被换掉的 DOM ——
   // 数据没并进词表、导航找不到按钮全是这个竞态。给旧窗口盖章，盖章消失才算真重开。
   frame.contentWindow.__e2eFreshToken = true;
   D().location.reload();
+  // 30 秒而不是 15 秒：真题库解开要几秒，连续重载时偶发卡在旧文档上，
+  // 卡住后整串用例都会连锁失败（报「等不到出卷页重开」）。
   await waitFor(() => {
     const w = frame.contentWindow;
     return !w.__e2eFreshToken && w.__papermill && w.document.querySelector('#view .create-actions');
-  }, '出卷页重开', 15000);
+  }, '出卷页重开', 30000);
   await sleep(500);
 }
 
@@ -2301,6 +2308,63 @@ await test('随机一张纸 · 限定语文后只出语文题，正文一页 + �
   }
   if (!r.text.includes('随机一张纸')) throw new Error('卷头没印随机一张纸');
   return `语文 ${types.length} 类题 · 正文 1 页 + 答案 1 页 · ${st.paper.questions.length} 道`;
+});
+
+// 72 ---------------------------------------------------------------
+await test('随机一张纸 · 选了学生就印学生名，预览页能改卷面参数', async () => {
+  await freshApp();
+  // 造一份带学生的存档：等价于「学生档案里存了一个孩子，并在出卷页点了她的名字」
+  const who = '自检小明';
+  const raw = {
+    students: [{ id: 's_e2e', name: who, grade: 3, term: 1, gender: '', subjects: ['MATH'], note: '' }],
+    spec: { ...D().defaultView.__papermill.spec, studentName: who, grade: 3, subject: 'MATH', subjects: ['MATH'] },
+  };
+  frame.contentWindow.localStorage.setItem(KEY, JSON.stringify(raw));
+  await reloadApp();
+
+  // 学生条上点名字（用户就是这么点的）
+  const pill = [...q('#view').querySelectorAll('.student-pill')].find((b) => T(b).includes(who));
+  if (!pill) throw new Error('出卷页没有这个学生的名字');
+  pill.click();
+  await sleep(200);
+
+  const card = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
+  if (!card) throw new Error('出卷页没有「随机一张纸」');
+  if (!T(card).includes(who)) throw new Error('随机卡片没说要印谁的名字');
+  card.querySelector('.btn.primary').click();
+  await waitFor(() => qa('#view .paper-stage .paper-page').length > 0, '随机卷排出来');
+  await sleep(320);
+
+  const st = D().defaultView.__papermill;
+  if (st.spec.studentName !== who) throw new Error(`随机卷把学生名弄丢了：${st.spec.studentName}`);
+  const body = T(qa('#view .paper-page')[0]);
+  if (!body.includes(who)) throw new Error('卷头姓名栏没印学生名');
+  if (/姓名\s*$/.test(body.trim())) throw new Error('姓名栏还是空白');
+  if (st.result.contentPageCount !== 1 || st.result.pageCount !== 2) {
+    throw new Error(`随机卷页数不对：正文 ${st.result.contentPageCount} / 总 ${st.result.pageCount}`);
+  }
+
+  // 卷面参数：随机卷跳过了参数页，预览页必须能改
+  const paramBtn = [...q('#view').querySelectorAll('.preview-toolbar .btn')]
+    .find((b) => T(b) === '卷面参数');
+  if (!paramBtn) throw new Error('预览页没有「卷面参数」');
+  paramBtn.click();
+  await sleep(300);
+  const modal = q('.modal-card');
+  if (!modal) throw new Error('点了卷面参数没弹窗');
+  if (!T(modal).includes(who)) throw new Error('卷面参数里没显示当前学生');
+  const pt12 = [...modal.querySelectorAll('.chip')].find((c) => T(c) === '12pt');
+  if (!pt12) throw new Error('卷面参数里没有 12pt 字号');
+  pt12.click();
+  await sleep(1600);
+  if (st.spec.bodySize !== 12) throw new Error(`字号没落库：${st.spec.bodySize}`);
+  if (st.result.contentPageCount !== 1) {
+    throw new Error(`改成 12pt 后正文变成 ${st.result.contentPageCount} 页，没压回一页`);
+  }
+  const close = q('.modal-card .icon-btn');
+  if (close) close.click();
+  await sleep(200);
+  return `卷头印「${who}」· 12pt 后仍正文 1 页 + 答案 1 页`;
 });
 
 // ---------------------------------------------------------------- 收尾

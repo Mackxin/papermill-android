@@ -502,6 +502,18 @@ async function generatePaper(spec = ensureSpec()) {
 const RANDOM_FILL_OK = 0.9;
 const RANDOM_SCALE_OK = 0.94;
 
+/**
+ * 随机卷只该换「题目」，不该换「人和版式」。
+ *
+ * 这些字段一律从当前 spec 继承：用户点了学生、调过页边距 / 字号 / 栏数 / 页脚，
+ * 随机出来那张纸当然要是这个学生的、这个版式。以前这里从 defaultSpec 重新长了一份
+ * spec，名字被清空、版式被拉回出厂值 —— 用户看到的就是「选了学生却没名字」。
+ * 页数目标（targetPages=1）与答案模式不在此列，那是随机卷自己的规矩。
+ */
+const RANDOM_KEEP_KEYS = ['studentName', 'difficulty', 'margin', 'bodySize', 'lineGap',
+  'lineGapCustom', 'columns', 'headerOneLine', 'showNameRow', 'footerText', 'footerSize',
+  'orientation', 'showCreatedAt', 'showPageNo'];
+
 function randomSubjectList() {
   const grade = ensureSpec().grade;
   const available = SUBJECT_ALL.filter((s) => subjectAvailableFor(s, grade));
@@ -521,6 +533,8 @@ function randomBaseSpec(seed, subjects) {
   const base = defaultSpec(spec.grade, subjects, 'BALANCED', 'ALL', spec.term ?? TERM.FIRST);
   return {
     ...base,
+    // 身份与卷面沿用当前设置（见 RANDOM_KEEP_KEYS 的注释）
+    ...pickKeys(spec, RANDOM_KEEP_KEYS),
     seed,
     points: [],
     pointCount: 20,
@@ -548,40 +562,47 @@ function randomTrial(spec) {
   };
 }
 
-/** 题量试排：多页 / 答案跨页 / 缩字就减，空白就加；最多 12 轮，绝不把界面卡在这里 */
+/** 题量试排：多页 / 答案跨页 / 缩字就减，空白就加；最多 18 轮，绝不把界面卡在这里 */
 function fitRandomOnePage(seed, subjects) {
   let spec = randomBaseSpec(seed, subjects);
-  let best = null;
-  for (let round = 0; round < 12; round += 1) {
+  let best = null;   // 正文 1 页 + 答案 1 页
+  let loose = null;  // 正文 1 页（答案可能 2 页）—— 兜底，总比给一张 2 页正文好
+  for (let round = 0; round < 18; round += 1) {
     const trial = randomTrial(spec);
     if (!trial) break;
     const single = trial.pages === 1;
     const answerSingle = trial.answerPages === 1;
     const crisp = trial.result.typeScale >= RANDOM_SCALE_OK;
-    const fit = single && answerSingle;
-    if (fit && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
-    if (fit && crisp && trial.fill >= RANDOM_FILL_OK) return best;
+    if (single && answerSingle && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
+    if (single && (!loose || (crisp && trial.fill > loose.fill))) loose = { ...trial, crisp };
+    if (single && answerSingle && crisp && trial.fill >= RANDOM_FILL_OK) return best;
 
     const entries = Object.entries(spec.counts).sort((a, b) => b[1] - a[1]);
     if (!entries.length) break;
-    if (!fit || !crisp) {
-      // 一页装不下 / 排版器已经缩字号 → 减最大那个大题，别动小题型
-      const [k, v] = entries[0];
-      const next = Math.max(2, Math.round(v * 0.8));
-      if (next === v) {
-        const second = entries[1];
-        if (!second) break;
-        spec = { ...spec, counts: { ...spec.counts, [second[0]]: Math.max(1, second[1] - 1) } };
-      } else {
-        spec = { ...spec, counts: { ...spec.counts, [k]: next } };
+    if (!single || !answerSingle || !crisp) {
+      // 装不下：**所有大题一起按比例缩**。
+      // 以前每轮只缩最大的那一个 —— 七个大题轮流缩一轮才动一圈，
+      // 12pt 字号下 12 轮根本压不回一页，界面直接回一句「凑不出来」。
+      // 缩到每类 1 题还放不下，才删掉题量最少的那一类，把整段让出来。
+      const next = {};
+      let shrunk = false;
+      entries.forEach(([k, v]) => {
+        const nv = Math.max(1, Math.round(v * 0.82));
+        if (nv !== v) shrunk = true;
+        next[k] = nv;
+      });
+      if (!shrunk) {
+        if (entries.length <= 1) break;
+        delete next[entries[entries.length - 1][0]];
       }
+      spec = { ...spec, counts: next };
     } else {
       // 已经一页却还有空白 → 只往短答题型里加，长题一加就顶到第二页
       const dense = entries.find(([k, v]) => v > 0 && (TYPE[k]?.answerLines ?? 0) === 0) ?? entries[0];
       spec = { ...spec, counts: { ...spec.counts, [dense[0]]: dense[1] + 4 } };
     }
   }
-  return best;
+  return best ?? loose;
 }
 
 async function generateRandomOnePage(subjects = randomSubjectList()) {
@@ -619,7 +640,7 @@ function randomCard() {
   const grade = ensureSpec().grade;
   const available = SUBJECT_ALL.filter((s) => subjectAvailableFor(s, grade));
   const picked = (state.randomSubjects ?? []).filter((s) => available.includes(s));
-  const chips = h('div', { class: 'chips' }, [
+  const chipsRow = h('div', { class: 'chips' }, [
     h('button', {
       class: `chip${picked.length ? '' : ' on'}`,
       text: '不限科目',
@@ -640,11 +661,108 @@ function randomCard() {
   const label = picked.length
     ? `换一张 · ${picked.map((s) => SUBJECT_LABEL[s]).join('+')}`
     : '换一张 · 不限科目';
+  const who = ensureSpec().studentName;
   return card('随机一张纸',
     h('p', { class: 'hint', text: '一点一张、张张不同：正文一页铺满，答案另附一页，排版会把答题线和行距撑开，不留半页空白。' }),
-    chips,
-    h('div', { class: 'row' }, [button(label, 'primary', () => generateRandomOnePage())]),
+    h('p', { class: 'hint', text: who
+      ? `会印上「${who}」的名字：卷头姓名栏、页脚都跟着这个学生走。`
+      : '当前是「全班」：卷头姓名栏留白。点上方学生名，这张纸就会印上名字。' }),
+    chipsRow,
+    h('div', { class: 'row' }, [
+      button('卷面参数…', 'ghost', () => paperOptionsDialog({ live: false })),
+      button(label, 'primary', () => generateRandomOnePage()),
+    ]),
   );
+}
+
+/**
+ * 卷面参数控件：随机卡片的折叠区与预览页的「卷面参数」弹窗共用一套。
+ *
+ * 随机卷直接跳预览，没有「回参数页调版式」这一步 —— 所以这套控件必须能在
+ * 出卷前（卡片里）和出卷后（预览弹窗里）都够得着，否则用户只能接受出厂版式。
+ *
+ * [rebuild] 在改完需要重画面板时调用（卡片里就是 render 一次）。
+ */
+function paperOptionsControls(rebuild) {
+  const spec = ensureSpec();
+  const density = densityOf(spec);
+  const footerMode = spec.footerText === '' ? 'off' : spec.footerText == null ? 'default' : 'custom';
+  const commit = (fn) => { fn(); save(); rebuild(); };
+  return [
+    h('p', { class: 'hint', text: spec.studentName
+      ? `当前学生：${spec.studentName}（卷头姓名栏与页脚都印这个名字）`
+      : '当前是「全班」：卷头姓名栏留白。要印名字，回出卷页点一下学生名。' }),
+    field('排版密度', chips(
+      [...DENSITIES.map((d) => ({ value: d.key, label: d.label })), { value: 'CUSTOM', label: '自定义' }],
+      density,
+      (v) => {
+        const d = DENSITIES.find((x) => x.key === v);
+        commit(() => {
+          if (!d) return;
+          spec.margin = d.margin;
+          spec.bodySize = d.bodySize;
+          spec.lineGap = d.lineGap;
+        });
+      },
+    )),
+    h('p', { class: 'hint', text: DENSITIES.find((d) => d.key === density)?.hint
+      ?? '你自己调的参数。想回到某一档预设，点上面任意一档即可。' }),
+    field('页边距', chips(MARGINS.map((m) => ({ value: m.key, label: `${m.label} ${m.key}pt` })), spec.margin ?? 40,
+      (v) => commit(() => { spec.margin = Number(v); }))),
+    field('正文字号', chips(BODY_SIZES.map((n) => ({ value: n, label: `${n}pt` })), spec.bodySize ?? 11,
+      (v) => commit(() => { spec.bodySize = Number(v); }))),
+    field('栏数', chips([1, 2, 3, 4].map((n) => ({ value: n, label: `${n} 栏` })), spec.columns,
+      (v) => commit(() => { spec.columns = Number(v); }))),
+    field('姓名栏', chips([{ value: 'on', label: '印姓名/班级/日期' }, { value: 'off', label: '不印' }],
+      spec.showNameRow ? 'on' : 'off', (v) => commit(() => { spec.showNameRow = v === 'on'; }))),
+    field('页脚', chips([
+      { value: 'default', label: '默认（学生名 · 每日一练）' },
+      { value: 'custom', label: '自定义' },
+      { value: 'off', label: '整条不印' },
+    ], footerMode, (v) => commit(() => {
+      spec.footerText = v === 'off' ? '' : v === 'default' ? null : (spec.footerText || '卷子 · 家里自己出的练习');
+    }))),
+    footerMode === 'custom'
+      ? field('页脚文字', input('text', spec.footerText ?? '', (v) => { spec.footerText = v; save(); }))
+      : null,
+    field('标题', input('text', spec.title ?? '', (v) => { spec.title = v; save(); })),
+  ];
+}
+
+/** 只重排纸面，一道题都不换。随机卷改大字号后可能不止一页，要把话说清楚。 */
+function restylePaper() {
+  if (!state.paper) { render(); return; }
+  state.result = renderPaper(buildDoc());
+  if (state.randomMode && state.result.contentPageCount > 1) {
+    // 随机卷的承诺是「正文一页」：版式放大后自己按新版式重新配题量，
+    // 不能把「现在两页了，你自己看着办」丢回给用户。
+    toast('版式放大了，正在按新字号重新配题量…');
+    generateRandomOnePage();
+    return;
+  }
+  render();
+}
+
+/**
+ * 预览页的卷面参数：随机卷跳过参数页时，这里是唯一能调版式的入口。
+ *
+ * [live] 为真时改一项就重排当前这张纸（预览页用）；为假时只存进参数、
+ * 等下一次点「换一张」再生效（出卷页用 —— 那里还没有对应这组参数的卷子）。
+ */
+function paperOptionsDialog({ live = true } = {}) {
+  const apply = () => { if (live) restylePaper(); else render(); };
+  const body = h('div', {});
+  const paint = () => {
+    body.innerHTML = '';
+    body.append(...paperOptionsControls(() => { apply(); paint(); }));
+  };
+  paint();
+  openModal({
+    title: '卷面参数',
+    wide: true,
+    body,
+    actions: [{ label: '完成', kind: 'primary', onClick: apply }],
+  });
 }
 
 /** 每道题一个稳定编号：编辑器靠它把「纸上点的那块」和「数据里那道题」对上。
@@ -1554,6 +1672,8 @@ function previewScreen() {
       },
     },
     { label: '加一题', run: () => addQuestionDialog() },
+    // 随机卷直接跳到这里，参数页没经过 —— 版式得在预览页也能改
+    ...(state.randomMode ? [{ label: '卷面参数', run: () => paperOptionsDialog() }] : []),
     { label: '批改', run: () => gradingDialog() },
     { label: '看换题对照', run: () => showLastReroll() },
     { label: '存进试卷库', run: () => saveToLibrary() },

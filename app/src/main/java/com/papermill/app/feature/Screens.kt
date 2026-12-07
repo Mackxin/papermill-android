@@ -1448,6 +1448,21 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
             fontSize = PaperDimens.CaptionSp,
             color = PaperColors.OnSurfaceVariant,
         )
+        // 随机卷沿用当前的「人」和「版式」：选中学生就印名字，页边距/字号照 04 卷面设置走。
+        // 不写清楚，用户会以为随机卷把学生和版式都丢了。
+        val who = state.activeStudent?.name.orEmpty()
+        Spacer(Modifier.height(5.dp))
+        Text(
+            if (who.isNotEmpty()) {
+                "会印上「$who」的名字 —— 卷头姓名栏、页脚都跟着这个学生走；" +
+                    "页边距 / 字号 / 栏数沿用下面「04 卷面设置」。"
+            } else {
+                "当前是「全班」：卷头姓名栏留白。到「学生」页选一个孩子，就会印上名字；" +
+                    "页边距 / 字号 / 栏数沿用下面「04 卷面设置」。"
+            },
+            fontSize = PaperDimens.CaptionSp,
+            color = PaperColors.Primary,
+        )
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ChoiceChip("不限科目", state.randomSubjectKey == "ALL") {
@@ -2530,8 +2545,24 @@ private fun PreviewScreen(
                 runCatching { Subject.valueOf(state.randomSubjectKey).label }
                     .getOrDefault(state.randomSubjectKey)
             }
-            PrimaryButton("↻ 换一张 · $scopeLabel", enabled = !state.busy) {
-                scope.launch { state.generateRandomOnePage() }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PrimaryButton(
+                    "↻ 换一张 · $scopeLabel",
+                    enabled = !state.busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    scope.launch { state.generateRandomOnePage() }
+                }
+                // 随机卷直接跳到预览页，参数页的「04 卷面设置」一次都没露过面 ——
+                // 不给这条路，用户就只能接受出厂版式（页边距 / 字号 / 栏数全改不了）。
+                SecondaryButton("卷面参数", modifier = Modifier.weight(0.62f)) {
+                    state.showAdvanced = true
+                    state.screen = Screen.CREATE
+                    state.toast = "调好页边距 / 字号 / 栏数后，点随机卡片上的「换一张」就按新版式出卷"
+                }
             }
         }
         if (!isRef && state.finalSuggestExtra > 0) {

@@ -2122,14 +2122,19 @@ class AppState(private val rawContext: Context) {
     // 试排时同时校验「正文一页 + 答案一页」，排版器再把答题线和行距撑到 96%。
 
     /**
-     * 题量试排：多页 / 缩字号就减最大那个大题，空白就往短答题型里加。
-     * 每轮只调一个旋钮，最多 12 轮；全程不落库、不渲染缩略图。
+     * 题量试排：装不下就**所有大题一起按比例缩**，空白就往短答题型里加。
+     *
+     * 以前每轮只缩最大的那一个 —— 七个大题轮流缩一轮才动一圈，
+     * 12pt 字号下 12 轮根本压不回一页，界面只会回一句「凑不出来」。
+     * 每类缩到 1 题还放不下，才删掉题量最少的那一类；最多 18 轮，全程不落库、不渲染缩略图。
      */
     private suspend fun fitRandomOnePage(seed: Long): Built? {
         var working = LinkedHashMap(counts)
         var best: Built? = null
         var bestFill = -1f
-        for (attempt in 0 until 12) {
+        var loose: Built? = null
+        var looseFill = -1f
+        for (attempt in 0 until 18) {
             val probe = withContext(Dispatchers.IO) {
                 buildOnce(seed, working, save = false, withPreviews = false)
             }
@@ -2146,25 +2151,34 @@ class AppState(private val rawContext: Context) {
                 best = probe
                 bestFill = ratio
             }
+            // 正文一页、答案两页：兜底也比交一张两页的正文好
+            if (pages == 1 && ratio > looseFill) {
+                loose = probe
+                looseFill = ratio
+            }
             if (fit && crisp && ratio >= 0.9f) return probe
 
             val entries = working.entries.sortedByDescending { it.value }
             if (entries.isEmpty()) break
             if (!fit || !crisp) {
-                val first = entries.first()
-                val next = (first.value * 0.8f).roundToInt().coerceAtLeast(2)
-                if (next == first.value) {
-                    val second = entries.getOrNull(1) ?: break
-                    working[second.key] = (second.value - 1).coerceAtLeast(1)
-                } else {
-                    working[first.key] = next
+                val next = LinkedHashMap<QuestionType, Int>()
+                var shrunk = false
+                entries.forEach { (k, v) ->
+                    val nv = (v * 0.82f).roundToInt().coerceAtLeast(1)
+                    if (nv != v) shrunk = true
+                    next[k] = nv
                 }
+                if (!shrunk) {
+                    if (next.size <= 1) break
+                    next.remove(entries.last().key)
+                }
+                working = next
             } else {
                 val dense = entries.firstOrNull { it.key.answerLines == 0 } ?: entries.first()
                 working[dense.key] = dense.value + 4
             }
         }
-        return best
+        return best ?: loose
     }
 
     /**
@@ -2227,7 +2241,8 @@ class AppState(private val rawContext: Context) {
             poolDrained = false
             previewOrigin = if (screen == Screen.CREATE) Screen.CREATE else Screen.HOME
             screen = Screen.PREVIEW
-            toast = "换好了：${final.paper.questions.size} 题 · 正文一页 + 答案一页 · 铺满 $lastContentFillPercent%"
+            val answerPages = final.pdf.pageCount - final.pdf.contentPageCount
+            toast = "换好了：${final.paper.questions.size} 题 · 正文 ${final.pdf.contentPageCount} 页 + 答案 $answerPages 页 · 铺满 $lastContentFillPercent%"
         } catch (t: Throwable) {
             android.util.Log.e("PapermillGen", "随机出卷失败", t)
             toast = "随机出卷失败：${t.message ?: t.javaClass.simpleName}"
