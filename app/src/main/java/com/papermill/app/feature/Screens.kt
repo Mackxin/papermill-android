@@ -2264,7 +2264,19 @@ private fun CreateScreen(state: AppState, scope: CoroutineScope) {
                 onValueChange = { state.titleOverride = it },
                 placeholder = "留空则自动生成",
                 label = "卷子标题（可选）",
-            )        }
+            )
+            // 改完版式还想留住题目：随机卷的题是按种子生成的，点「出卷」会换一颗新种子，
+            // 整张卷就换了（用户的原话是「我就把字调大一点，题怎么全变了」）。
+            // 这里给一条「同一颗种子、只改版式」的路：超页就从最后一个大题末尾减几道，
+            // 空得多就往它尾部补几道，前面几大题的题逐字不动。
+            if (state.randomMode && state.paper != null) {
+                Divider()
+                Spacer(Modifier.height(10.dp))
+                SecondaryButton("按当前版式重排 · 题目不变", enabled = !state.busy) {
+                    scope.launch { state.retuneRandomPaper() }
+                }
+            }
+        }
     } else {
         // 折叠态也把当前卷面配置说清楚，不展开就能确认
         Spacer(Modifier.height(6.dp))
@@ -2561,7 +2573,9 @@ private fun PreviewScreen(
                 SecondaryButton("卷面参数", modifier = Modifier.weight(0.62f)) {
                     state.showAdvanced = true
                     state.screen = Screen.CREATE
-                    state.toast = "调好页边距 / 字号 / 栏数后，点随机卡片上的「换一张」就按新版式出卷"
+                    // 别再说「点换一张按新版式出卷」：换一张是换一颗新种子，题会全变。
+                    // 调完版式要留住题目，走 04 区块底部那颗「按当前版式重排」。
+                    state.toast = "调好版式后，点「04 卷面设置」底部的「按当前版式重排 · 题目不变」"
                 }
             }
         }

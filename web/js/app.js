@@ -67,6 +67,9 @@ const state = {
   // 打开原地编辑时的原文：按 Esc / 点「还原」要能回到这一版
   editOrigin: null,
   editOriginAnswer: '',
+  // 这张卷被手动动过（原地改题 / 上下移 / 换一题）就不许再按种子重配题量 ——
+  // 重组会把用户刚改的那几句抹掉。见 retuneRandomPaper()。
+  paperTouched: false,
   // 右侧面板里哪些大题展开了「版式」卡（下标 → true）。纯界面状态，不存盘
   openLayout: {},
   // v0.31.0 工作台增强：常用出卷设置、打印预设、题目反馈、题库包
@@ -475,6 +478,7 @@ async function generatePaper(spec = ensureSpec()) {
     }
     ensureUids(paper);
     state.paper = paper;
+    state.paperTouched = false;
     state.result = renderPaper(buildDoc());
     state.previewKind = 'paper';
     state.randomMode = false;
@@ -562,6 +566,15 @@ function randomTrial(spec) {
   };
 }
 
+/**
+ * 挑「最好那一版」的判据：**先看字能不能读，再看铺得满不满**。
+ *
+ * 以前是 `crisp && fill > best.fill`，也就是只要第一轮那个缩字号版本铺得最满，
+ * 它就永远压着后面那些「字正常、只铺 88%」的候选不放。实测 11pt 也会回一张
+ * typeScale 0.76（等于 8.4pt）的卷子 —— 用户要的是能读的纸，不是满到边的字。
+ */
+const randomScore = (trial, crisp) => (crisp ? 1000 : 0) + Math.round(trial.fill * 100);
+
 /** 题量试排：多页 / 答案跨页 / 缩字就减，空白就加；最多 18 轮，绝不把界面卡在这里 */
 function fitRandomOnePage(seed, subjects) {
   let spec = randomBaseSpec(seed, subjects);
@@ -573,8 +586,12 @@ function fitRandomOnePage(seed, subjects) {
     const single = trial.pages === 1;
     const answerSingle = trial.answerPages === 1;
     const crisp = trial.result.typeScale >= RANDOM_SCALE_OK;
-    if (single && answerSingle && (!best || (crisp && trial.fill > best.fill))) best = { ...trial, crisp };
-    if (single && (!loose || (crisp && trial.fill > loose.fill))) loose = { ...trial, crisp };
+    if (single && answerSingle && (!best || randomScore(trial, crisp) > randomScore(best, best.crisp))) {
+      best = { ...trial, crisp };
+    }
+    if (single && (!loose || randomScore(trial, crisp) > randomScore(loose, loose.crisp))) {
+      loose = { ...trial, crisp };
+    }
     if (single && answerSingle && crisp && trial.fill >= RANDOM_FILL_OK) return best;
 
     const entries = Object.entries(spec.counts).sort((a, b) => b[1] - a[1]);
@@ -619,6 +636,7 @@ async function generateRandomOnePage(subjects = randomSubjectList()) {
     ensureUids(chosen.paper);
     state.spec = chosen.spec;
     state.paper = chosen.paper;
+    state.paperTouched = false;
     state.result = chosen.result;
     state.previewKind = 'paper';
     state.randomMode = true;
@@ -729,18 +747,103 @@ function paperOptionsControls(rebuild) {
   ];
 }
 
-/** 只重排纸面，一道题都不换。随机卷改大字号后可能不止一页，要把话说清楚。 */
+/** 只重排纸面，一道题都不换。随机卷改字号后要保证「正文仍一页」，走 retuneRandomPaper()。 */
 function restylePaper() {
   if (!state.paper) { render(); return; }
+  if (state.randomMode) { retuneRandomPaper(); return; }
   state.result = renderPaper(buildDoc());
-  if (state.randomMode && state.result.contentPageCount > 1) {
-    // 随机卷的承诺是「正文一页」：版式放大后自己按新版式重新配题量，
-    // 不能把「现在两页了，你自己看着办」丢回给用户。
-    toast('版式放大了，正在按新字号重新配题量…');
-    generateRandomOnePage();
+  render();
+}
+
+/**
+ * 随机卷改完版式后的收尾：**同一颗种子，只动题量，绝不换题**。
+ *
+ * 上一版这里直接调 generateRandomOnePage()，而那里面是 nextRandomSeed()。
+ * 结果：用户把字号从 10.5pt 调到 12pt、正文顶到两页，点一下「完成」——
+ * 整张卷的题全换了，他只想把字调大一点。现在沿用当前 seed：
+ * 超页就从**最后一个大题的末尾**拿掉几道，空得太多就往最后那个大题尾部补几道。
+ * 生成是「大题按顺序、题按顺序」往下消耗随机流的，所以只动末尾那一段时，
+ * 前面几个大题的题**逐字不变** —— 早期版本减「题量最大的那类」，
+ * 只要碰到的不是最后一段，后面所有大题的随机流就整体错位，题全换了一遍。
+ */
+function retuneRandomPaper() {
+  const prevCount = state.paper?.questions?.length ?? 0;
+  const fitOf = (r) => r.contentPageCount === 1 && r.pageCount - r.contentPageCount === 1;
+  const now = renderPaper(buildDoc());
+
+  // 手动动过的卷子不能按种子重配：那等于把用户改的字抹掉
+  if (state.paperTouched) {
+    state.result = now;
+    render();
+    if (!fitOf(now)) {
+      toast('这张卷你手动改过题，字号放大后压不回一页了；点「换一张」会按新版式重新配题');
+    }
     return;
   }
+
+  // 当前这套题在新版式下已经够用：直接用，连 compose 都不用跑
+  if (fitOf(now) && lastFill(now) >= 0.86) {
+    state.result = now;
+    render();
+    return;
+  }
+
+  let spec = state.spec;
+  let best = null;
+  for (let round = 0; round < 18; round += 1) {
+    const trial = randomTrial(spec);
+    if (!trial) break;
+    const fit = trial.pages === 1 && trial.answerPages === 1;
+    if (fit && (!best || randomScore(trial, trial.result.typeScale >= RANDOM_SCALE_OK) > randomScore(best, best.crisp))) {
+      best = { ...trial, crisp: trial.result.typeScale >= RANDOM_SCALE_OK };
+    }
+    if (fit && trial.fill >= 0.86) break;
+
+    // 只动**排版顺序上最后一个**大题：它前面的随机流与素材账本都不受影响，那些题原样保留。
+    //
+    // 注意不能按 counts 的插入顺序取「最后一个」：compose 是按 TYPE[k].order 重新排序后
+    // 逐段生成的，插入顺序的最后一个常常落在大题中间；一旦动到中间那一段，后面所有
+    // 大题共用的「已用素材」账本就变了，它们的题会成片换掉（实测只有前 4 道没变）。
+    const keys = Object.keys(spec.counts)
+      .filter((k) => spec.counts[k] > 0 && TYPE[k])
+      .sort((a, b) => TYPE[a].order - TYPE[b].order);
+    const tail = keys[keys.length - 1];
+    if (!tail) break;
+    const count = spec.counts[tail];
+    if (!fit) {
+      if (count <= 1) {
+        if (keys.length <= 1) break;
+        const next = { ...spec.counts };
+        delete next[tail];
+        spec = { ...spec, counts: next };
+      } else {
+        spec = { ...spec, counts: { ...spec.counts, [tail]: count - 1 } };
+      }
+    } else {
+      spec = { ...spec, counts: { ...spec.counts, [tail]: count + 2 } };
+    }
+  }
+
+  if (!best) {
+    state.result = now;
+    render();
+    toast('这个字号下正文压不进一页，题量已经减到最少；把字号调小一档再试');
+    return;
+  }
+
+  ensureUids(best.paper);
+  state.spec = best.spec;
+  state.paper = best.paper;
+  state.result = best.result;
+  syncPaper();
+  save();
   render();
+  const delta = best.paper.questions.length - prevCount;
+  if (delta !== 0) {
+    toast(`版式变了，题还是原来那些：${delta > 0 ? '补' : '减'}了 ${Math.abs(delta)} 道，正文仍是一页`);
+  } else {
+    toast('版式已更新，题目一道没变 · 正文一页 + 答案一页');
+  }
 }
 
 /**
@@ -1779,6 +1882,7 @@ function commitInlineEdit(value, answerValue) {
   hit.q.answer = finalAnswer;
   if (stemChanged || answerChanged) {
     syncPaper();     // 批改 / 错题本 / 存库读的是 paper.questions 这份扁平副本
+    state.paperTouched = true;
     save();
   }
 
@@ -1937,6 +2041,7 @@ function moveQuestion(hit, dir) {
   if (to < 0 || to >= list.length) { toast('已经是这一大题的第一题 / 最后一题了'); return; }
   [list[hit.qi], list[to]] = [list[to], list[hit.qi]];
   syncPaper();
+  state.paperTouched = true;
   scheduleStage();
   // 重排后纸面 DOM 会重建，选中态跟着走
   setTimeout(() => render(), 0);
@@ -1973,6 +2078,7 @@ function rerollQuestion(hit) {
     at: Date.now(),
   };
   syncPaper();
+  state.paperTouched = true;
   save();
   const res = repaintQuestion(state.result.pages, q.uid, q.stem);
   repaintAnswer(state.result.pages, q.uid, q.answer);
@@ -2620,6 +2726,7 @@ function openMistakePaper(list, title = '错题重练') {
     createdAt: Date.now(),
   };
   state.paper = paper;
+  state.paperTouched = false;
   ensureUids(paper);
   state.result = renderPaper(assemble(state.spec, paper));
   state.tab = 'preview';
@@ -2813,6 +2920,7 @@ function libraryScreen() {
         button('打开', 'ghost', () => {
           state.spec = item.spec;
           state.paper = { spec: item.spec, sections: item.sections, questions: item.questions, createdAt: item.createdAt };
+          state.paperTouched = false;
           ensureUids(state.paper);
           state.editor = false;
           state.editSel = null;
@@ -3683,6 +3791,8 @@ window.__papermill = state;
 window.__papermillTools = {
   zipStore, bankHealth, examPackInfo, settingsPack, importSettingsPack, dailySeed,
   randomOnePage: { generate: generateRandomOnePage, fit: fitRandomOnePage, subjects: randomSubjectList },
+  // 版式改完的重排入口（自检用：验证「改字号不换题」）
+  restyle: () => restylePaper(),
   // v0.33.0 思维类自检入口：两端同算法，网页这边直接裸调生成器验证
   logicGenerators: { SudokuGenerator, Game24Generator, RiddleGenerator, Rng },
 };

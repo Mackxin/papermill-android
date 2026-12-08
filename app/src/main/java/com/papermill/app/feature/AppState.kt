@@ -1947,12 +1947,15 @@ class AppState(private val rawContext: Context) {
         save: Boolean,
         withPreviews: Boolean = save,
         copySuffix: String = "",
+        avoidRecent: Boolean = true,
     ): Built {
         val spec = currentSpec(seed, useCounts, copySuffix)
         // 参考资料库（词表 / 英语单词）必须在取词之前就绪，否则这一卷只用手写的 80 个词，
         // 跟网页版对不上。出卷本来就在 IO 线程上，这里同步等一下不卡界面。
         RefBank.ensure(ctx)
-        val recent = LocalStore.recentHashes(ctx, grade, subject)
+        // 改版式重排时必须关掉「近卷去重」：同一颗种子 + 同一份题量必须出同一张卷。
+        // 否则刚存的那张卷进了 recentHashes，重排就会换一批题 —— 用户只想改字号。
+        val recent = if (avoidRecent) LocalStore.recentHashes(ctx, grade, subject) else emptySet()
         // 错题优先：只认同年级同科目的错题 —— 三年级的错题不该影响六年级的卷子。
         // 错题本为空时 of() 返回 null，compose 走原来的纯随机路径。
         val bias = PaperComposer.MistakeBias.of(
@@ -2131,6 +2134,7 @@ class AppState(private val rawContext: Context) {
     private suspend fun fitRandomOnePage(seed: Long): Built? {
         var working = LinkedHashMap(counts)
         var best: Built? = null
+        var bestScore = -1
         var bestFill = -1f
         var loose: Built? = null
         var looseFill = -1f
@@ -2147,8 +2151,14 @@ class AppState(private val rawContext: Context) {
             val fit = pages == 1 && answerPages == 1
             // 先挑不缩字的；真凑不出来也要留下「正文一页 + 答案一页但缩过字」的那版 ——
             // 用户点名要的是两张固定纸，不能为了字体大一点就回他一句「凑不出来」。
-            if (fit && ratio > bestFill && (crisp || best == null)) {
+            //
+            // 判据是「能读优先，其次才看铺得满」：旧写法 `ratio > bestFill && crisp` 会让
+            // 第一轮那个缩字版（铺得最满）一直压着后面「字正常、只铺 88%」的候选不放，
+            // 结果 11pt 也会交出一张 typeScale 0.76 的卷子 —— 用户要的是能读的纸。
+            val score = (if (crisp) 1000 else 0) + (ratio * 100).toInt()
+            if (fit && score > bestScore) {
                 best = probe
+                bestScore = score
                 bestFill = ratio
             }
             // 正文一页、答案两页：兜底也比交一张两页的正文好
@@ -2201,6 +2211,85 @@ class AppState(private val rawContext: Context) {
         }
         return out.ifEmpty {
             LinkedHashMap(PaperComposer.defaultSpec(grade, subs, Tilt.BALANCED, PaperKind.ALL).counts)
+        }
+    }
+
+    /**
+     * 改完卷面参数后的重排：**种子不变，题还是原来那些**。
+     *
+     * 和网页端 [retuneRandomPaper] 同一口径。以前用户想「字大一点」，只能在参数页
+     * 调完再点「出卷」，而 generate() 默认吃一颗新种子 —— 整张卷换掉，他还得重新
+     * 找自己刚看的那几道题。这里沿用当前卷的 seed，只动**排版顺序上最后一个**大题：
+     * 超页就从它末尾减几道，空得多就往它尾部补几道；前面的题逐字不动。
+     */
+    suspend fun retuneRandomPaper() {
+        val current = paper ?: return
+        if (!randomMode) return
+        val seed = current.spec.seed
+        var working = LinkedHashMap(current.spec.counts)
+        val before = current.questions.size
+        busy = true
+        try {
+            var bestCounts: Map<QuestionType, Int>? = null
+            var bestScore = -1
+            for (attempt in 0 until 18) {
+                val probe = withContext(Dispatchers.IO) {
+                    buildOnce(seed, working, save = false, withPreviews = false, avoidRecent = false)
+                }
+                val contentPages = probe.pdf.contentPageCount
+                val answerPages = probe.pdf.pageCount - probe.pdf.contentPageCount
+                val ratio = contentFillRatio(probe.pdf)
+                val crisp = probe.pdf.typeScale >= 0.85f
+                val fit = contentPages == 1 && answerPages == 1
+                if (fit) {
+                    // 先看字能不能读，再看铺得满不满 —— 与网页端 randomScore 同序
+                    val score = (if (crisp) 1000 else 0) + (ratio * 100).toInt()
+                    if (score > bestScore) {
+                        bestCounts = LinkedHashMap(working)
+                        bestScore = score
+                    }
+                    if (ratio >= 0.86f) break
+                }
+                // 只动 ordinal 最大的那一类：compose 就是按 ordinal 顺序逐段生成的，
+                // 动最后一段不会改变前面各段的随机流与「已用素材」账本。
+                val tail = working.entries.filter { it.value > 0 }
+                    .maxByOrNull { it.key.ordinal } ?: break
+                if (!fit) {
+                    if (tail.value <= 1) {
+                        if (working.count { it.value > 0 } <= 1) break
+                        working.remove(tail.key)
+                    } else {
+                        working[tail.key] = tail.value - 1
+                    }
+                } else {
+                    working[tail.key] = tail.value + 2
+                }
+            }
+            val chosenCounts = bestCounts
+            if (chosenCounts == null) {
+                toast = "这个版式下压不进一页，题量已经减到最少；把字号调小一档再试"
+                return
+            }
+            // 试排时不渲染缩略图（省时间），正式落库必须重 build 一次带 previews ——
+            // 否则跳到预览页是空白纸，用户会以为重排把卷子弄丢了。
+            val final = withContext(Dispatchers.IO) {
+                buildOnce(seed, chosenCounts, save = true, withPreviews = true, avoidRecent = false)
+            }
+            counts = LinkedHashMap(chosenCounts)
+            applyBuilt(final)
+            randomMode = true
+            previewOrigin = if (screen == Screen.CREATE) Screen.CREATE else Screen.HOME
+            screen = Screen.PREVIEW
+            val delta = final.paper.questions.size - before
+            toast = when {
+                delta == 0 -> "版式已更新，题目一道没变 · 正文一页 + 答案一页"
+                delta > 0 -> "版式已更新，题还是原来那些：补了 $delta 道"
+                else -> "版式已更新，题还是原来那些：减了 ${-delta} 道"
+            }
+        } catch (t: Throwable) {
+            toast = "重排失败：${t.message}"
+        } finally {
+            busy = false
         }
     }
 

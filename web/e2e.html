@@ -768,12 +768,8 @@ await test('刷新后数据还在（localStorage）', async () => {
   if (!before.students?.length) throw new Error('存档里没有学生');
   if (!before.mistakes?.length) throw new Error('存档里没有错题');
   if (!before.customSheets?.length) throw new Error('存档里没有自编题');
-  frame.contentWindow.__e2eFreshToken = true;
-  frame.src = 'index.html';
-  await waitFor(() => {
-    const w = frame.contentWindow;
-    return !w.__e2eFreshToken && w.__papermill && w.document.querySelector('#view .student-strip');
-  }, '重开后出卷页');
+  // 同 reloadApp()：换 src 等 onload，比「盖章 + 轮询」稳
+  await reloadApp();
   const pill = qa('#view .student-pill').map(T).join('|');
   if (!/小明/.test(pill)) throw new Error('重开后学生条丢了：' + pill);
   return `学生 ${before.students.length} · 错题 ${before.mistakes.length} · 自编题 ${before.customSheets.length}`;
@@ -1538,16 +1534,30 @@ async function freshApp() {
 /** 只重开页面、**不清存档**：给「先写一份存档再回放」的用例用 */
 async function reloadApp() {
   // 只在旧文档的 create-actions 上等会立刻返回，测试就去操作马上要被换掉的 DOM ——
-  // 数据没并进词表、导航找不到按钮全是这个竞态。给旧窗口盖章，盖章消失才算真重开。
-  frame.contentWindow.__e2eFreshToken = true;
-  D().location.reload();
-  // 30 秒而不是 15 秒：真题库解开要几秒，连续重载时偶发卡在旧文档上，
-  // 卡住后整串用例都会连锁失败（报「等不到出卷页重开」）。
-  await waitFor(() => {
-    const w = frame.contentWindow;
-    return !w.__e2eFreshToken && w.__papermill && w.document.querySelector('#view .create-actions');
-  }, '出卷页重开', 30000);
-  await sleep(500);
+  // 数据没并进词表、导航找不到按钮全是这个竞态。
+  //
+  // v0.37.0：改成「换 src + 等 onload」。以前用 location.reload() 轮询盖章，
+  // 连跑几轮总有一条卡在 30 秒上不动，失败的那条每次还不一样
+  // （一会儿「换一题锁定」一会儿「学习报告」），随后一条读 __papermillTools
+  // 拿到半截状态，一挂挂两条。onload 是浏览器自己给的事件，比轮询可靠：
+  // 加上缓动参数顺便绕开缓存，每次都是真的新文档。
+  const base = String(frame.src).split('?')[0];
+  // 两次尝试：偶发一次导航卡住（浏览器把这次 src 变更吞了），退到 about:blank
+  // 再回来就能逼它重走一遍，不至于整条用例挂在 30 秒上、还带挂后面读工具的那条。
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const loaded = new Promise((resolve) => { frame.onload = resolve; });
+    frame.src = `${base}?t=${Date.now()}`;
+    await Promise.race([loaded, sleep(20000)]);
+    try {
+      await waitFor(() => q('#view .create-actions') || q('#view .student-strip'), '出卷页重开', 15000);
+      await sleep(400);
+      return;
+    } catch (err) {
+      if (attempt === 1) throw err;
+      frame.src = 'about:blank';
+      await sleep(400);
+    }
+  }
 }
 
 await test('知识点专项 · 15 个知识点都在，点「表内乘法」整张卷只出乘法', async () => {
@@ -2365,6 +2375,67 @@ await test('随机一张纸 · 选了学生就印学生名，预览页能改卷�
   if (close) close.click();
   await sleep(200);
   return `卷头印「${who}」· 12pt 后仍正文 1 页 + 答案 1 页`;
+});
+
+// 74 ---------------------------------------------------------------
+await test('随机一张纸 · 改字号重排不换题：种子不变、前面的大题逐字一致', async () => {
+  // 刻意不 freshApp：这条要验的是「同一张卷改版式」，从干净页面重开一次只会多一次
+  // iframe 重载（自检最后一条挂在重载上过两次）。直接在现有页面上换一张新随机卷。
+  if (!q('#view .create-actions')) goCreate();
+  await waitFor(() => q('#view .create-actions'), '回到出卷页', 12000);
+  await sleep(200);
+  const card = qa('#view .card').find((c) => T(c.querySelector('h2')) === '随机一张纸');
+  if (!card) throw new Error('出卷页没有「随机一张纸」');
+  card.querySelector('.btn.primary').click();
+  await waitFor(() => qa('#view .paper-stage .paper-page').length > 0, '随机卷排出来');
+  await sleep(320);
+
+  const win = D().defaultView;
+  const st = win.__papermill;
+  const seed0 = st.spec.seed;
+  const heads = st.paper.sections.map((s) => s.questions.map((q) => q.stem));
+  if (!heads.length) throw new Error('随机卷没有大题');
+
+  // 从预览页的「卷面参数」把字号调到 12pt —— 用户就是这么点的
+  const paramBtn = [...q('#view').querySelectorAll('.preview-toolbar .btn')]
+    .find((b) => T(b) === '卷面参数');
+  if (!paramBtn) throw new Error('预览页没有「卷面参数」');
+  paramBtn.click();
+  await sleep(300);
+  const modal = q('.modal-card');
+  const sizeChip = [...modal.querySelectorAll('.chip')]
+    .find((c) => /^[\d.]+pt$/.test(T(c)) && T(c) !== `${st.spec.bodySize}pt`);
+  if (!sizeChip) throw new Error('卷面参数里没有可切换的字号');
+  const targetSize = T(sizeChip);
+  sizeChip.click();
+  await sleep(1800);
+
+  if (st.spec.seed !== seed0) {
+    throw new Error(`改字号换了种子：${seed0} → ${st.spec.seed}，题目被整张换掉了`);
+  }
+  if (st.result.contentPageCount !== 1 || st.result.pageCount !== 2) {
+    throw new Error(`改字号后页数不对：正文 ${st.result.contentPageCount} / 总 ${st.result.pageCount}`);
+  }
+  // 只允许动最后一个大题：它前面每个大题的每一道题都得逐字还在
+  const after = st.paper.sections.map((s) => s.questions.map((q) => q.stem));
+  let kept = 0;
+  for (let i = 0; i < heads.length - 1; i += 1) {
+    const a = heads[i];
+    const b = after[i];
+    if (!b || b.length !== a.length) {
+      throw new Error(`第 ${i + 1} 个大题的题数被改了：${a.length} → ${b?.length}`);
+    }
+    for (let k = 0; k < a.length; k += 1) {
+      if (a[k] !== b[k]) {
+        throw new Error(`第 ${i + 1} 大题第 ${k + 1} 题的题干变了（本该原样保留）`);
+      }
+      kept += 1;
+    }
+  }
+  const close = q('.modal-card .icon-btn');
+  if (close) close.click();
+  await sleep(200);
+  return `种子不变 · 调到 ${targetSize} 后仍正文 1 页 + 答案 1 页 · 前 ${heads.length - 1} 个大题共 ${kept} 道题逐字保留`;
 });
 
 // ---------------------------------------------------------------- 收尾
